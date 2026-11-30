@@ -11,13 +11,15 @@
  * - YMF281B presets by Chabin
  */
 /*
- * このシリーズでの変更(2026-11-27。上の v1.6.4 からの変更は EMU2413_DECIMATE・O3・const の 3 点だけ):
+ * このシリーズでの変更(2026-11-27。上の v1.6.4 からの変更は EMU2413_DECIMATE・O3・const・音色 2 つの 4 点だけ):
  *  ・EMU2413_DECIMATE 1(ESP32 の既定): チップの 1 サンプル(clk/72 = 約 49.7kHz)ごとの状態の更新
  *    (エンベロープ・位相・LFO・ノイズ)はそのまま全部行い、各スロットの出力(音)は出力の 1 サンプルにつき
  *    1 回だけ作る(帯域制限の変換はしない)。元の作り(チップの周波数で全部作って sinc で変換)は
  *    ESP32 ではコア1の負荷が約 3 倍になるため。0 にすると元の作り
  *  ・ESP32 では O3 で組み立てる(Arduino の既定 -Os では小さな関数の呼び出しが重い)
  *  ・default_inst を const にした(フラッシュに置く)
+ *  ・default_inst(YM2413)の 2 つの音色を耳で調整した(2026-11-30): B: Harpsichord の 3 バイト目 83h → C5h、
+ *    R: Tom-tom / Top Cymbal の 1 バイト目 05h → 01h
  */
 #ifndef EMU2413_DECIMATE
 #ifdef ARDUINO
@@ -48,29 +50,27 @@
 #define _PI_ 3.14159265358979323846264338327950288
 
 #define OPLL_TONE_NUM 3
-/* clang-format off */
 static const uint8_t default_inst[OPLL_TONE_NUM][(16 + 3) * 8] = {{
-0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00, // 0: User
-0x71,0x61,0x1e,0x17,0xd0,0x78,0x00,0x17, // 1: Violin
-0x13,0x41,0x1a,0x0d,0xd8,0xf7,0x23,0x13, // 2: Guitar
-0x13,0x01,0x99,0x00,0xf2,0xc4,0x21,0x23, // 3: Piano
-0x11,0x61,0x0e,0x07,0x8d,0x64,0x70,0x27, // 4: Flute
-0x32,0x21,0x1e,0x06,0xe1,0x76,0x01,0x28, // 5: Clarinet
-0x31,0x22,0x16,0x05,0xe0,0x71,0x00,0x18, // 6: Oboe
-0x21,0x61,0x1d,0x07,0x82,0x81,0x11,0x07, // 7: Trumpet
-0x33,0x21,0x2d,0x13,0xb0,0x70,0x00,0x07, // 8: Organ
-0x61,0x61,0x1b,0x06,0x64,0x65,0x10,0x17, // 9: Horn
-0x41,0x61,0x0b,0x18,0x85,0xf0,0x81,0x07, // A: Synthesizer
-0x33,0x01,0xc5,0x11,0xea,0xef,0x10,0x04, // B: Harpsichord
-0x17,0xc1,0x24,0x07,0xf8,0xf8,0x22,0x12, // C: Vibraphone
-0x61,0x50,0x0c,0x05,0xd2,0xf5,0x40,0x42, // D: Synthsizer Bass
-0x01,0x01,0x55,0x03,0xe9,0x90,0x03,0x02, // E: Acoustic Bass
-0x41,0x41,0x89,0x03,0xf1,0xe4,0xc0,0x13, // F: Electric Guitar
-0x01,0x01,0x18,0x0f,0xdf,0xf8,0x6a,0x6d, // R: Bass Drum (from VRC7)
-0x01,0x01,0x00,0x00,0xc8,0xd8,0xa7,0x68, // R: High-Hat(M) / Snare Drum(C) (from VRC7)
-0x01,0x01,0x00,0x00,0xf8,0xaa,0x59,0x55, // R: Tom-tom(M) / Top Cymbal(C) (from VRC7)
+0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+0x71,0x61,0x1e,0x17,0xd0,0x78,0x00,0x17,
+0x13,0x41,0x1a,0x0d,0xd8,0xf7,0x23,0x13,
+0x13,0x01,0x99,0x00,0xf2,0xc4,0x21,0x23,
+0x11,0x61,0x0e,0x07,0x8d,0x64,0x70,0x27,
+0x32,0x21,0x1e,0x06,0xe1,0x76,0x01,0x28,
+0x31,0x22,0x16,0x05,0xe0,0x71,0x00,0x18,
+0x21,0x61,0x1d,0x07,0x82,0x81,0x11,0x07,
+0x33,0x21,0x2d,0x13,0xb0,0x70,0x00,0x07,
+0x61,0x61,0x1b,0x06,0x64,0x65,0x10,0x17,
+0x41,0x61,0x0b,0x18,0x85,0xf0,0x81,0x07,
+0x33,0x01,0xc5,0x11,0xea,0xef,0x10,0x04,
+0x17,0xc1,0x24,0x07,0xf8,0xf8,0x22,0x12,
+0x61,0x50,0x0c,0x05,0xd2,0xf5,0x40,0x42,
+0x01,0x01,0x55,0x03,0xe9,0x90,0x03,0x02,
+0x41,0x41,0x89,0x03,0xf1,0xe4,0xc0,0x13,
+0x01,0x01,0x18,0x0f,0xdf,0xf8,0x6a,0x6d,
+0x01,0x01,0x00,0x00,0xc8,0xd8,0xa7,0x68,
+0x01,0x01,0x00,0x00,0xf8,0xaa,0x59,0x55,
 },{
-/* VRC7 presets from Nuke.YKT */
 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
 0x03,0x21,0x05,0x06,0xe8,0x81,0x42,0x27,
 0x13,0x41,0x14,0x0d,0xd8,0xf6,0x23,0x12,
@@ -91,59 +91,49 @@ static const uint8_t default_inst[OPLL_TONE_NUM][(16 + 3) * 8] = {{
 0x01,0x01,0x00,0x00,0xc8,0xd8,0xa7,0x68,
 0x05,0x01,0x00,0x00,0xf8,0xaa,0x59,0x55,
 },{
-/* YMF281B presets */
-0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00, // 0: User
-0x62,0x21,0x1a,0x07,0xf0,0x6f,0x00,0x16, // 1: Electric Strings (form Chabin's patch)
-0x40,0x10,0x45,0x00,0xf6,0x83,0x73,0x63, // 2: Bow Wow (based on plgDavid's patch, KSL fixed)
-0x13,0x01,0x99,0x00,0xf2,0xc3,0x21,0x23, // 3: Electric Guitar (similar to YM2413 but different DR(C))
-0x01,0x61,0x0b,0x0f,0xf9,0x64,0x70,0x17, // 4: Organ (based on Chabin, TL/DR fixed)
-0x32,0x21,0x1e,0x06,0xe1,0x76,0x01,0x28, // 5: Clarinet (identical to YM2413)
-0x60,0x01,0x82,0x0e,0xf9,0x61,0x20,0x27, // 6: Saxophone (based on plgDavid, PM/EG fixed)
-0x21,0x61,0x1c,0x07,0x84,0x81,0x11,0x07, // 7: Trumpet (similar to YM2413 but different TL/DR(M))
-0x37,0x32,0xc9,0x01,0x66,0x64,0x40,0x28, // 8: Street Organ (from Chabin)
-0x01,0x21,0x07,0x03,0xa5,0x71,0x51,0x07, // 9: Synth Brass (based on Chabin, TL fixed)
-0x06,0x01,0x5e,0x07,0xf3,0xf3,0xf6,0x13, // A: Electric Piano (based on Chabin, DR/RR/KR fixed)
-0x00,0x00,0x18,0x06,0xf5,0xf3,0x20,0x23, // B: Bass (based on Chabin, EG fixed) 
-0x17,0xc1,0x24,0x07,0xf8,0xf8,0x22,0x12, // C: Vibraphone (identical to YM2413)
-0x35,0x64,0x00,0x00,0xff,0xf3,0x77,0xf5, // D: Chimes (from plgDavid)
-0x11,0x31,0x00,0x07,0xdd,0xf3,0xff,0xfb, // E: Tom Tom II (from plgDavid)
-0x3a,0x21,0x00,0x07,0x80,0x84,0x0f,0xf5, // F: Noise (based on plgDavid, AR fixed)
-0x01,0x01,0x18,0x0f,0xdf,0xf8,0x6a,0x6d, // R: Bass Drum (identical to YM2413)
-0x01,0x01,0x00,0x00,0xc8,0xd8,0xa7,0x68, // R: High-Hat(M) / Snare Drum(C) (identical to YM2413)
-0x05,0x01,0x00,0x00,0xf8,0xaa,0x59,0x55, // R: Tom-tom(M) / Top Cymbal(C) (identical to YM2413)
+0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+0x62,0x21,0x1a,0x07,0xf0,0x6f,0x00,0x16,
+0x40,0x10,0x45,0x00,0xf6,0x83,0x73,0x63,
+0x13,0x01,0x99,0x00,0xf2,0xc3,0x21,0x23,
+0x01,0x61,0x0b,0x0f,0xf9,0x64,0x70,0x17,
+0x32,0x21,0x1e,0x06,0xe1,0x76,0x01,0x28,
+0x60,0x01,0x82,0x0e,0xf9,0x61,0x20,0x27,
+0x21,0x61,0x1c,0x07,0x84,0x81,0x11,0x07,
+0x37,0x32,0xc9,0x01,0x66,0x64,0x40,0x28,
+0x01,0x21,0x07,0x03,0xa5,0x71,0x51,0x07,
+0x06,0x01,0x5e,0x07,0xf3,0xf3,0xf6,0x13,
+0x00,0x00,0x18,0x06,0xf5,0xf3,0x20,0x23,
+0x17,0xc1,0x24,0x07,0xf8,0xf8,0x22,0x12,
+0x35,0x64,0x00,0x00,0xff,0xf3,0x77,0xf5,
+0x11,0x31,0x00,0x07,0xdd,0xf3,0xff,0xfb,
+0x3a,0x21,0x00,0x07,0x80,0x84,0x0f,0xf5,
+0x01,0x01,0x18,0x0f,0xdf,0xf8,0x6a,0x6d,
+0x01,0x01,0x00,0x00,0xc8,0xd8,0xa7,0x68,
+0x05,0x01,0x00,0x00,0xf8,0xaa,0x59,0x55,
 }};
-/* clang-format on */
 
-/* phase increment counter */
 #define DP_BITS 19
 #define DP_WIDTH (1 << DP_BITS)
 #define DP_BASE_BITS (DP_BITS - PG_BITS)
 
-/* dynamic range of envelope output */
 #define EG_STEP 0.375
 #define EG_BITS 7
 #define EG_MUTE ((1 << EG_BITS) - 1)
 #define EG_MAX (EG_MUTE - 4)
 
-/* dynamic range of total level */
 #define TL_STEP 0.75
 #define TL_BITS 6
 
-/* dynamic range of sustine level */
 #define SL_STEP 3.0
 #define SL_BITS 4
 
-/* damper speed before key-on. key-scale affects. */
 #define DAMPER_RATE 12
 
 #define TL2EG(d) ((d) << 1)
 
-/* sine table */
-#define PG_BITS 10 /* 2^10 = 1024 length sine table */
+#define PG_BITS 10
 #define PG_WIDTH (1 << PG_BITS)
 
-/* clang-format off */
-/* exp_table[x] = round((exp2((double)x / 256.0) - 1) * 1024) */
 static uint16_t exp_table[256] = {
 0,    3,    6,    8,    11,   14,   17,   20,   22,   25,   28,   31,   34,   37,   40,   42,
 45,   48,   51,   54,   57,   60,   63,   66,   69,   72,   75,   78,   81,   84,   87,   90,
@@ -162,64 +152,55 @@ static uint16_t exp_table[256] = {
 854,  859,  864,  869,  874,  880,  885,  890,  895,  900,  906,  911,  916,  921,  927,  932,
 937,  942,  948,  953,  959,  964,  969,  975,  980,  986,  991,  996, 1002, 1007, 1013, 1018
 };
-/* fullsin_table[x] = round(-log2(sin((x + 0.5) * PI / (PG_WIDTH / 4) / 2)) * 256) */
 static uint16_t fullsin_table[PG_WIDTH] = {
-2137, 1731, 1543, 1419, 1326, 1252, 1190, 1137, 1091, 1050, 1013, 979,  949,  920,  894,  869, 
-846,  825,  804,  785,  767,  749,  732,  717,  701,  687,  672,  659,  646,  633,  621,  609, 
+2137, 1731, 1543, 1419, 1326, 1252, 1190, 1137, 1091, 1050, 1013, 979,  949,  920,  894,  869,
+846,  825,  804,  785,  767,  749,  732,  717,  701,  687,  672,  659,  646,  633,  621,  609,
 598,  587,  576,  566,  556,  546,  536,  527,  518,  509,  501,  492,  484,  476,  468,  461,
-453,  446,  439,  432,  425,  418,  411,  405,  399,  392,  386,  380,  375,  369,  363,  358,  
+453,  446,  439,  432,  425,  418,  411,  405,  399,  392,  386,  380,  375,  369,  363,  358,
 352,  347,  341,  336,  331,  326,  321,  316,  311,  307,  302,  297,  293,  289,  284,  280,
-276,  271,  267,  263,  259,  255,  251,  248,  244,  240,  236,  233,  229,  226,  222,  219, 
-215,  212,  209,  205,  202,  199,  196,  193,  190,  187,  184,  181,  178,  175,  172,  169, 
-167,  164,  161,  159,  156,  153,  151,  148,  146,  143,  141,  138,  136,  134,  131,  129,  
-127,  125,  122,  120,  118,  116,  114,  112,  110,  108,  106,  104,  102,  100,  98,   96,   
+276,  271,  267,  263,  259,  255,  251,  248,  244,  240,  236,  233,  229,  226,  222,  219,
+215,  212,  209,  205,  202,  199,  196,  193,  190,  187,  184,  181,  178,  175,  172,  169,
+167,  164,  161,  159,  156,  153,  151,  148,  146,  143,  141,  138,  136,  134,  131,  129,
+127,  125,  122,  120,  118,  116,  114,  112,  110,  108,  106,  104,  102,  100,  98,   96,
 94,   92,   91,   89,   87,   85,   83,   82,   80,   78,   77,   75,   74,   72,   70,   69,
-67,   66,   64,   63,   62,   60,   59,   57,   56,   55,   53,   52,   51,   49,   48,   47,  
-46,   45,   43,   42,   41,   40,   39,   38,   37,   36,   35,   34,   33,   32,   31,   30,  
-29,   28,   27,   26,   25,   24,   23,   23,   22,   21,   20,   20,   19,   18,   17,   17,   
-16,   15,   15,   14,   13,   13,   12,   12,   11,   10,   10,   9,    9,    8,    8,    7,    
+67,   66,   64,   63,   62,   60,   59,   57,   56,   55,   53,   52,   51,   49,   48,   47,
+46,   45,   43,   42,   41,   40,   39,   38,   37,   36,   35,   34,   33,   32,   31,   30,
+29,   28,   27,   26,   25,   24,   23,   23,   22,   21,   20,   20,   19,   18,   17,   17,
+16,   15,   15,   14,   13,   13,   12,   12,   11,   10,   10,   9,    9,    8,    8,    7,
 7,    7,    6,    6,    5,    5,    5,    4,    4,    4,    3,    3,    3,    2,    2,    2,
 2,    1,    1,    1,    1,    1,    1,    1,    0,    0,    0,    0,    0,    0,    0,    0,
 };
-/* clang-format on */
 
 static uint16_t halfsin_table[PG_WIDTH];
 static uint16_t *wave_table_map[2] = {fullsin_table, halfsin_table};
 
-/* pitch modulator */
-/* offset to fnum, rough approximation of 14 cents depth. */
 static int8_t pm_table[8][8] = {
-    {0, 0, 0, 0, 0, 0, 0, 0},    // fnum = 000xxxxxx
-    {0, 0, 1, 0, 0, 0, -1, 0},   // fnum = 001xxxxxx
-    {0, 1, 2, 1, 0, -1, -2, -1}, // fnum = 010xxxxxx
-    {0, 1, 3, 1, 0, -1, -3, -1}, // fnum = 011xxxxxx
-    {0, 2, 4, 2, 0, -2, -4, -2}, // fnum = 100xxxxxx
-    {0, 2, 5, 2, 0, -2, -5, -2}, // fnum = 101xxxxxx
-    {0, 3, 6, 3, 0, -3, -6, -3}, // fnum = 110xxxxxx
-    {0, 3, 7, 3, 0, -3, -7, -3}, // fnum = 111xxxxxx
+    {0, 0, 0, 0, 0, 0, 0, 0},
+    {0, 0, 1, 0, 0, 0, -1, 0},
+    {0, 1, 2, 1, 0, -1, -2, -1},
+    {0, 1, 3, 1, 0, -1, -3, -1},
+    {0, 2, 4, 2, 0, -2, -4, -2},
+    {0, 2, 5, 2, 0, -2, -5, -2},
+    {0, 3, 6, 3, 0, -3, -6, -3},
+    {0, 3, 7, 3, 0, -3, -7, -3},
 };
 
-/* amplitude lfo table */
-/* The following envelop pattern is verified on real YM2413. */
-/* each element repeates 64 cycles */
-static uint8_t am_table[210] = {0,  0,  0,  0,  0,  0,  0,  0,  1,  1,  1,  1,  1,  1,  1,  1,  //
-                                2,  2,  2,  2,  2,  2,  2,  2,  3,  3,  3,  3,  3,  3,  3,  3,  //
-                                4,  4,  4,  4,  4,  4,  4,  4,  5,  5,  5,  5,  5,  5,  5,  5,  //
-                                6,  6,  6,  6,  6,  6,  6,  6,  7,  7,  7,  7,  7,  7,  7,  7,  //
-                                8,  8,  8,  8,  8,  8,  8,  8,  9,  9,  9,  9,  9,  9,  9,  9,  //
-                                10, 10, 10, 10, 10, 10, 10, 10, 11, 11, 11, 11, 11, 11, 11, 11, //
-                                12, 12, 12, 12, 12, 12, 12, 12,                                 //
-                                13, 13, 13,                                                     //
-                                12, 12, 12, 12, 12, 12, 12, 12,                                 //
-                                11, 11, 11, 11, 11, 11, 11, 11, 10, 10, 10, 10, 10, 10, 10, 10, //
-                                9,  9,  9,  9,  9,  9,  9,  9,  8,  8,  8,  8,  8,  8,  8,  8,  //
-                                7,  7,  7,  7,  7,  7,  7,  7,  6,  6,  6,  6,  6,  6,  6,  6,  //
-                                5,  5,  5,  5,  5,  5,  5,  5,  4,  4,  4,  4,  4,  4,  4,  4,  //
-                                3,  3,  3,  3,  3,  3,  3,  3,  2,  2,  2,  2,  2,  2,  2,  2,  //
+static uint8_t am_table[210] = {0,  0,  0,  0,  0,  0,  0,  0,  1,  1,  1,  1,  1,  1,  1,  1,
+                                2,  2,  2,  2,  2,  2,  2,  2,  3,  3,  3,  3,  3,  3,  3,  3,
+                                4,  4,  4,  4,  4,  4,  4,  4,  5,  5,  5,  5,  5,  5,  5,  5,
+                                6,  6,  6,  6,  6,  6,  6,  6,  7,  7,  7,  7,  7,  7,  7,  7,
+                                8,  8,  8,  8,  8,  8,  8,  8,  9,  9,  9,  9,  9,  9,  9,  9,
+                                10, 10, 10, 10, 10, 10, 10, 10, 11, 11, 11, 11, 11, 11, 11, 11,
+                                12, 12, 12, 12, 12, 12, 12, 12,
+                                13, 13, 13,
+                                12, 12, 12, 12, 12, 12, 12, 12,
+                                11, 11, 11, 11, 11, 11, 11, 11, 10, 10, 10, 10, 10, 10, 10, 10,
+                                9,  9,  9,  9,  9,  9,  9,  9,  8,  8,  8,  8,  8,  8,  8,  8,
+                                7,  7,  7,  7,  7,  7,  7,  7,  6,  6,  6,  6,  6,  6,  6,  6,
+                                5,  5,  5,  5,  5,  5,  5,  5,  4,  4,  4,  4,  4,  4,  4,  4,
+                                3,  3,  3,  3,  3,  3,  3,  3,  2,  2,  2,  2,  2,  2,  2,  2,
                                 1,  1,  1,  1,  1,  1,  1,  1,  0,  0,  0,  0,  0,  0,  0};
 
-/* envelope decay increment step table */
-/* based on andete's research */
 static uint8_t eg_step_tables[4][8] = {
     {0, 1, 0, 1, 0, 1, 0, 1},
     {0, 1, 0, 1, 1, 1, 0, 1},
@@ -243,7 +224,6 @@ static int32_t rks_table[8 * 2][2];
 static OPLL_PATCH null_patch = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 static OPLL_PATCH default_patch[OPLL_TONE_NUM][(16 + 3) * 2];
 
-/* don't forget min/max is defined as a macro in stdlib.h of Visual C. */
 #ifndef min
 static INLINE int min(int i, int j) { return (i < j) ? i : j; }
 #endif
@@ -251,33 +231,16 @@ static INLINE int min(int i, int j) { return (i < j) ? i : j; }
 static INLINE int max(int i, int j) { return (i > j) ? i : j; }
 #endif
 
-/***************************************************
-
-           Internal Sample Rate Converter
-
-****************************************************/
-/* Note: to disable internal rate converter, set clock/72 to output sampling rate. */
-
-/*
- * LW is truncate length of sinc(x) calculation.
- * Lower LW is faster, higher LW results better quality.
- * LW must be a non-zero positive even number, no upper limit.
- * LW=16 or greater is recommended when upsampling.
- * LW=8 is practically okay for downsampling.
- */
 #define LW 16
 
-/* number of phases between two input samples. must be a power of 2. */
 #define SINC_RESO_BITS 8
 #define SINC_RESO (1 << SINC_RESO_BITS)
 #define SINC_AMP_BITS 12
 
-// double hamming(double x) { return 0.54 - 0.46 * cos(2 * PI * x); }
 static double blackman(double x) { return 0.42 - 0.5 * cos(2 * _PI_ * x) + 0.08 * cos(4 * _PI_ * x); }
 static double sinc(double x) { return (x == 0.0 ? 1.0 : sin(_PI_ * x) / (_PI_ * x)); }
 static double windowed_sinc(double x) { return blackman(0.5 + 0.5 * x / (LW / 2)) * sinc(x); }
 
-/* f_inp: input frequency. f_out: output frequencey, ch: number of channels */
 OPLL_RateConv *OPLL_RateConv_new(double f_inp, double f_out, int ch) {
   OPLL_RateConv *conv = malloc(sizeof(OPLL_RateConv));
   int i;
@@ -291,16 +254,12 @@ OPLL_RateConv *OPLL_RateConv_new(double f_inp, double f_out, int ch) {
     conv->buf[i] = malloc(sizeof(conv->buf[0][0]) * LW * 2);
   }
 
-  /* sinc_table[p * LW + k] is the coefficient for buf[k] at phase dn = p / SINC_RESO (0 <= p <= SINC_RESO).
-     The coefficients for p and SINC_RESO - p are the same in reverse order, but both are kept to avoid a branch. */
   conv->sinc_table = malloc(sizeof(conv->sinc_table[0]) * (SINC_RESO + 1) * LW);
   for (i = 0; i < (SINC_RESO + 1) * LW; i++) {
     const double x = fabs((i % LW) - (LW / 2 - 1) - (double)(i / LW) / SINC_RESO);
     if (f_out < f_inp) {
-      /* for downsampling */
       conv->sinc_table[i] = (int16_t)((1 << SINC_AMP_BITS) * windowed_sinc(x / conv->f_ratio) / conv->f_ratio);
     } else {
-      /* for upsampling */
       conv->sinc_table[i] = (int16_t)((1 << SINC_AMP_BITS) * windowed_sinc(x));
     }
   }
@@ -308,7 +267,6 @@ OPLL_RateConv *OPLL_RateConv_new(double f_inp, double f_out, int ch) {
   return conv;
 }
 
-/* p is the output phase in SINC_RESO units (0 <= p <= SINC_RESO). */
 static INLINE int16_t rateconv_get(OPLL_RateConv *conv, int ch, uint32_t p) {
   const int16_t *buf = conv->buf[ch] + conv->pos[ch];
   const int16_t *coef = conv->sinc_table + p * LW;
@@ -329,7 +287,6 @@ void OPLL_RateConv_reset(OPLL_RateConv *conv) {
   }
 }
 
-/* put original data to this converter at f_inp. */
 void OPLL_RateConv_putData(OPLL_RateConv *conv, int ch, int16_t data) {
   int16_t *buf = conv->buf[ch];
   int pos = conv->pos[ch];
@@ -337,8 +294,6 @@ void OPLL_RateConv_putData(OPLL_RateConv *conv, int ch, int16_t data) {
   conv->pos[ch] = (pos + 1 == LW) ? 0 : pos + 1;
 }
 
-/* get resampled data from this converter at f_out. */
-/* this function must be called f_out / f_inp times per one putData call. */
 int16_t OPLL_RateConv_getData(OPLL_RateConv *conv, int ch) {
   conv->timer += conv->timer_step;
   return rateconv_get(conv, ch, (uint32_t)(((uint64_t)conv->timer + (1u << (31 - SINC_RESO_BITS))) >> (32 - SINC_RESO_BITS)));
@@ -354,12 +309,6 @@ void OPLL_RateConv_delete(OPLL_RateConv *conv) {
   free(conv->sinc_table);
   free(conv);
 }
-
-/***************************************************
-
-                  Create tables
-
-****************************************************/
 
 static void makeSinTable(void) {
   int x;
@@ -427,11 +376,6 @@ static void initializeTables(void) {
   table_initialized = 1;
 }
 
-/*********************************************************
-
-                      Synthesizing
-
-*********************************************************/
 #define SLOT_BD1 12
 #define SLOT_BD2 13
 #define SLOT_HH 14
@@ -439,7 +383,6 @@ static void initializeTables(void) {
 #define SLOT_TOM 16
 #define SLOT_CYM 17
 
-/* utility macros */
 #define MOD(o, x) (&(o)->slot[(x) << 1])
 #define CAR(o, x) (&(o)->slot[((x) << 1) | 1])
 #define BIT(s, b) (((s) >> (b)) & 1)
@@ -447,9 +390,9 @@ static void initializeTables(void) {
 #if OPLL_DEBUG
 static void _debug_print_patch(OPLL_SLOT *slot) {
   OPLL_PATCH *p = slot->patch;
-  printf("[slot#%d am:%d pm:%d eg:%d kr:%d ml:%d kl:%d tl:%d ws:%d fb:%d A:%d D:%d S:%d R:%d]\n", slot->number, //
-         p->AM, p->PM, p->EG, p->KR, p->ML,                                                                     //
-         p->KL, p->TL, p->WS, p->FB,                                                                            //
+  printf("[slot#%d am:%d pm:%d eg:%d kr:%d ml:%d kl:%d tl:%d ws:%d fb:%d A:%d D:%d S:%d R:%d]\n", slot->number,
+         p->AM, p->PM, p->EG, p->KR, p->ML,
+         p->KL, p->TL, p->WS, p->FB,
          p->AR, p->DR, p->SL, p->RR);
 }
 
@@ -664,7 +607,6 @@ static INLINE void set_sus_flag(OPLL *opll, int ch, int flag) {
   }
 }
 
-/* set volume ( volume : 6bit, register value << 2 ) */
 static INLINE void set_volume(OPLL *opll, int ch, int volume) {
   CAR(opll, ch)->volume = volume;
   request_update(CAR(opll, ch), UPDATE_TLL);
@@ -675,7 +617,6 @@ static INLINE void set_slot_volume(OPLL_SLOT *slot, int volume) {
   request_update(slot, UPDATE_TLL);
 }
 
-/* set f-Nnmber ( fnum : 9bit ) */
 static INLINE void set_fnumber(OPLL *opll, int ch, int fnum) {
   OPLL_SLOT *car = CAR(opll, ch);
   OPLL_SLOT *mod = MOD(opll, ch);
@@ -687,7 +628,6 @@ static INLINE void set_fnumber(OPLL *opll, int ch, int fnum) {
   request_update(mod, UPDATE_EG | UPDATE_RKS | UPDATE_TLL);
 }
 
-/* set block data (blk : 3bit ) */
 static INLINE void set_block(OPLL *opll, int ch, int blk) {
   OPLL_SLOT *car = CAR(opll, ch);
   OPLL_SLOT *mod = MOD(opll, ch);
@@ -834,7 +774,6 @@ static INLINE void calc_envelope(OPLL_SLOT *slot, OPLL_SLOT *buddy, uint16_t eg_
   uint32_t mask;
   uint8_t s;
 
-  /* nothing to do while sustaining/releasing at a fixed level (muted or zero rate) */
   if (!test && (slot->eg_state == SUSTAIN || slot->eg_state == RELEASE) &&
       (slot->eg_out >= EG_MUTE || slot->eg_rate_h == 0)) {
     return;
@@ -857,8 +796,6 @@ static INLINE void calc_envelope(OPLL_SLOT *slot, OPLL_SLOT *buddy, uint16_t eg_
 
   switch (slot->eg_state) {
   case DAMP:
-    // DAMP to ATTACK transition is occured when the envelope reaches EG_MAX (max attenuation but it's not mute).
-    // Do not forget to check (eg_counter & mask) == 0 to synchronize it with the progress of the envelope.
     if (slot->eg_out >= EG_MAX && (eg_counter & mask) == 0) {
       start_envelope(slot);
       if (slot->type & 1) {
@@ -880,8 +817,6 @@ static INLINE void calc_envelope(OPLL_SLOT *slot, OPLL_SLOT *buddy, uint16_t eg_
     break;
 
   case DECAY:
-    // DECAY to SUSTAIN transition must be checked at every cycle regardless of the conditions of the envelope rate and
-    // counter. i.e. the transition is not synchronized with the progress of the envelope.
     if ((slot->eg_out >> 3) == slot->patch->SL) {
       slot->eg_state = SUSTAIN;
       request_update(slot, UPDATE_EG);
@@ -920,9 +855,7 @@ static void update_slots(OPLL *opll) {
   }
 }
 
-/* output: -4095...4095 */
 static INLINE int16_t lookup_exp_table(uint16_t i) {
-  /* from andete's expression */
   int16_t t = (exp_table[(i & 0xff) ^ 0xff] + 1024);
   int16_t res = t >> ((i & 0x7f00) >> 8);
   return ((i & 0x8000) ? ~res : res) << 1;
@@ -966,7 +899,6 @@ static INLINE int16_t calc_slot_tom(OPLL *opll) {
   return to_linear(slot->wave_table[slot->pg_out], slot, 0);
 }
 
-/* Specify phase offset directly based on 10-bit (1024-length) sine table */
 #define _PD(phase) ((PG_BITS < 10) ? (phase >> (10 - PG_BITS)) : (phase << (PG_BITS - 10)))
 
 static INLINE int16_t calc_slot_snare(OPLL *opll) {
@@ -1016,14 +948,12 @@ static void update_output(OPLL *opll) {
 
   out = opll->ch_out;
 
-  /* CH1-6 */
   for (i = 0; i < 6; i++) {
     if (!(opll->mask & OPLL_MASK_CH(i))) {
       out[i] = _MO(calc_slot_car(opll, i, calc_slot_mod(opll, i)));
     }
   }
 
-  /* CH7 */
   if (!opll->rhythm_mode) {
     if (!(opll->mask & OPLL_MASK_CH(6))) {
       out[6] = _MO(calc_slot_car(opll, 6, calc_slot_mod(opll, 6)));
@@ -1035,7 +965,6 @@ static void update_output(OPLL *opll) {
   }
   update_noise(opll, 14);
 
-  /* CH8 */
   if (!opll->rhythm_mode) {
     if (!(opll->mask & OPLL_MASK_CH(7))) {
       out[7] = _MO(calc_slot_car(opll, 7, calc_slot_mod(opll, 7)));
@@ -1050,7 +979,6 @@ static void update_output(OPLL *opll) {
   }
   update_noise(opll, 2);
 
-  /* CH9 */
   if (!opll->rhythm_mode) {
     if (!(opll->mask & OPLL_MASK_CH(8))) {
       out[8] = _MO(calc_slot_car(opll, 8, calc_slot_mod(opll, 8)));
@@ -1095,12 +1023,6 @@ INLINE static void mix_output_stereo(OPLL *opll) {
   }
 }
 
-/***********************************************************
-
-                   External Interfaces
-
-***********************************************************/
-
 OPLL *OPLL_new(uint32_t clk, uint32_t rate) {
   OPLL *opll;
   int i;
@@ -1144,7 +1066,6 @@ static void reset_rate_conversion_params(OPLL *opll) {
   opll->out_time = 0;
   opll->out_step = opll->clk;
   opll->inp_step = opll->rate * 72;
-  /* the largest inp_shift such that inp_recip fits in 32 bits */
   opll->inp_shift = 32;
   while ((((uint64_t)1 << (opll->inp_shift + 1)) - 1) / opll->inp_step < 0xffffffff) {
     opll->inp_shift++;
@@ -1249,7 +1170,6 @@ void OPLL_writeReg(OPLL *opll, uint32_t reg, uint8_t data) {
   if (reg >= 0x40)
     return;
 
-  /* mirror registers */
   if ((0x19 <= reg && reg <= 0x1f) || (0x29 <= reg && reg <= 0x2f) || (0x39 <= reg && reg <= 0x3f)) {
     reg -= 9;
   }
@@ -1495,20 +1415,13 @@ void OPLL_resetPatch(OPLL *opll, uint8_t type) {
     OPLL_copyPatch(opll, i, &default_patch[type % OPLL_TONE_NUM][i]);
 }
 
-/* output phase of the rate converter: round(dn * SINC_RESO), where dn = (inp_step - out_time) / inp_step
-   (or 0 if out_time is 0) is the position of the output sample between the last two input samples.
-   It is derived from out_time every time, so that it never drifts. */
 static INLINE uint32_t get_conv_phase(OPLL *opll) {
   uint32_t d = opll->out_time ? opll->inp_step - opll->out_time : 0;
-  /* dn in 0.32 fixed point */
   uint32_t dn = (uint32_t)(((uint64_t)d * opll->inp_recip) >> (opll->inp_shift - 32));
   return (uint32_t)(((uint64_t)dn + (1u << (31 - SINC_RESO_BITS))) >> (32 - SINC_RESO_BITS));
 }
 
 #if EMU2413_DECIMATE
-/* EMU2413_DECIMATE: advance the chip by one tick (clk/72) without computing the slot outputs.
-   The state changes are those of update_output (short_noise is only used by the output of its own tick,
-   and the noise LFSR only by the rhythm outputs) */
 static void advance_tick(OPLL *opll) {
   update_ampm(opll);
   update_slots(opll);
@@ -1520,7 +1433,6 @@ static void advance_tick(OPLL *opll) {
 
 int16_t OPLL_calc(OPLL *opll) {
 #if EMU2413_DECIMATE
-  /* EMU2413_DECIMATE: all the ticks up to this output sample update the state; only the last one makes the output */
   int n = 0;
   while (opll->out_step > opll->out_time) {
     opll->out_time += opll->inp_step;
@@ -1594,14 +1506,11 @@ int OPLL_save_state(OPLL *opll, uint8_t *out) {
 }
 void OPLL_load_state(OPLL *opll, const uint8_t *in, int size) {
   if (size < (int)sizeof(OPLL)) return;
-  OPLL_RateConv *conv = opll->conv; /* keep this instance's own resampler (if any) */
+  OPLL_RateConv *conv = opll->conv;
   memcpy(opll, in, sizeof(OPLL));
   opll->conv = conv;
   if (opll->conv) {
-    /* reset SRC: its ring is stale after a load. Its phase is derived from out_time, so needs no re-alignment. */
     OPLL_RateConv_reset(opll->conv);
   }
-  /* slot->patch pointers indexed into the source struct; re-point them into THIS
-     instance's patch[] (wave_table targets a static table, so needs no relink). */
   OPLL_forceRefresh(opll);
 }

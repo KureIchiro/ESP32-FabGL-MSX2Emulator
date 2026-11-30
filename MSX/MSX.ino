@@ -218,10 +218,11 @@ uint8_t* psram_slots[5] = { NULL, NULL, NULL, NULL, NULL };
 const size_t SAVE_BUFFER_SIZE = 100 * 1024;
 StateSaveData tempState;
 bool isPaused = false;
-static volatile int cpuCyclesPerLine = 228;
+
 static const int CPU_SPEEDS[3] = { 228, 300, 400 };
 static const char *const CPU_SPEED_NAMES[3] = { "CPU: Normal", "CPU: High", "CPU: Super" };
 static int cpuSpeed = 0;
+static volatile int cpuCyclesPerLine = 228;
 enum class SaveMode { NONE,
                       GAME_TO_PSRAM,
                       PSRAM_TO_GAME,
@@ -1134,13 +1135,22 @@ void clearStatus() {
   uiFillRect(48, 192, 303, 199, UI_BLACK);
 }
 
+static uint32_t statusClearAt;
+
 void flashStatus(const char* msg, int waitMs = 0) {
+  statusClearAt = 0;
   clearStatus();
   uiText(48, 192, msg, UI_WHITE, UI_BLACK);
   if (waitMs > 0) {
     delay(waitMs);
     clearStatus();
   }
+}
+
+static void timedStatus(const char* msg, int ms) {
+  flashStatus(msg);
+  statusClearAt = millis() + ms;
+  if (!statusClearAt) statusClearAt = 1;
 }
 
 void initSaveSystem() {
@@ -1427,14 +1437,14 @@ String showFileSelector(const char* title, const char* dirPath, const char* ext,
     int shownTop = -1, shownCursor = -1;
     auto drawItem = [&](int idx) {
       int y = 27 + (idx - topIndex) * 9;
-      uiFillRect(24, y - 1, 319, y + 7, UI_BLUE);
+      uiFillRect(56, y - 1, 319, y + 7, UI_BLUE);
       if (idx < 0 || idx >= (int)items.size()) return;
       const Item &it = items[idx];
       bool plain = it.kind == K_FILE || it.kind == K_EXTRA;
       String label = plain ? it.name : it.name + "/";
       if (label.length() > 32) label = label.substring(0, 32);
       uint8_t fg = (idx == cursor) ? UI_YELLOW : (plain ? UI_WHITE : UI_CYAN);
-      uiText(32, y, label.c_str(), fg, UI_BLUE);
+      uiText(64, y, label.c_str(), fg, UI_BLUE);
     };
 
     while (!changeDir) {
@@ -1443,10 +1453,10 @@ String showFileSelector(const char* title, const char* dirPath, const char* ext,
         if (cursor >= topIndex + maxRows) topIndex = cursor - maxRows + 1;
         if (shownTop < 0) {
           uiFillRect(0, 0, 319, 199, UI_BLUE);
-          uiText(16, 5, title, UI_WHITE, UI_BLUE);
+          uiText(48, 5, title, UI_WHITE, UI_BLUE);
           String shown = path + "/";
           if (shown.length() > 34) shown = "..." + shown.substring(shown.length() - 31);
-          uiText(16, 15, shown.c_str(), UI_CYAN, UI_BLUE);
+          uiText(48, 15, shown.c_str(), UI_CYAN, UI_BLUE);
         }
         if (shownTop < 0 || topIndex != shownTop) {
           for (int i = 0; i < maxRows; ++i) drawItem(topIndex + i);
@@ -1837,12 +1847,9 @@ void updateKeyboard() {
     if (sc == 0x0B) {
       if (!isBreak && !f6_held) {
         f6_held = true;
-        if (isShift) {
-        } else {
-          cpuSpeed = (cpuSpeed + 1) % 3;
-          cpuCyclesPerLine = CPU_SPEEDS[cpuSpeed];
-          flashStatus(CPU_SPEED_NAMES[cpuSpeed], 500);
-        }
+        cpuSpeed = (cpuSpeed + 1) % 3;
+        cpuCyclesPerLine = CPU_SPEEDS[cpuSpeed];
+        timedStatus(CPU_SPEED_NAMES[cpuSpeed], 500);
       } else if (isBreak) f6_held = false;
     } else if (sc == 0x83) {
       if (!isBreak && !f7_held) {
@@ -2376,11 +2383,6 @@ void setup() {
     bool hasDiskRom = false;
 #endif
     bool hasFmPac = SD.exists(SD_ROOT "/FMPAC.ROM");
-    if (hasFmPac) {
-      fmGen = new YM2413Generator();
-      soundGenerator.attach(fmGen);
-      fmGen->enable(true);
-    }
     bootSlot[1] = hasFmPac ? ITEM_FMPAC : "";
     loadJoyKey();
     Serial1.begin(115200, SERIAL_8N1, 39, -1);
@@ -2443,8 +2445,6 @@ void setup() {
   ssr3 = 0;
   updateMemoryMap();
 
-  soundGenerator.play(true);
-
   z80core_init(&cpu);
   cpu.sp.w = 0xF380;
   cpu.af.b.h = 0x00;
@@ -2452,7 +2452,8 @@ void setup() {
   vpClearRows(0, 199);
   displayMode = DisplayMode::GAME;
 
- xTaskCreatePinnedToCore(cpuTask, "cpuTask", 4096, NULL, 24, NULL, 0);
+  xTaskCreatePinnedToCore(cpuTask, "cpuTask", 4096, NULL, 24, NULL, 0);
+
   Serial.println("MSX Booting with Dual Core...");
   Serial.end();
   Serial1.begin(115200, SERIAL_8N1, 39, -1);
@@ -2475,6 +2476,10 @@ void updateAllSound() {
 }
 
 void loop() {
+  if (statusClearAt && (int32_t)(millis() - statusClearAt) >= 0) {
+    statusClearAt = 0;
+    if (isPaused) flashStatus("PAUSED!", 0); else clearStatus();
+  }
   if (frameReady) {
     frameReady = false;
     if (!isPaused) {
