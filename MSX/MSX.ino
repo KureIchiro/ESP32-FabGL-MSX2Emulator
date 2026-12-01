@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- *  MSX Emulator for ESP32 (Work in Progress)
+ *  MSX Emulator for ESP32
  * ============================================================================
  *
  * [ Credits & Acknowledgments ]
@@ -26,7 +26,7 @@
  *  USE AT YOUR OWN RISK.
  *
  * [ Important Notes ]
- *  - This project is under development and may contain bugs or redundant code.
+ *  - This project may contain bugs or redundant code.
  *  - Localization (e.g., keyboard mappings) should be customized by the user.
  *  - Subject to the license policies of FabGL, Marat Fayzullin (fMSX License; the VDP section) and z80core (MIT License).
  * ============================================================================
@@ -34,7 +34,7 @@
 
 /* Japanese
  * ============================================================================
- *  MSX Emulator for ESP32 (Work in Progress)
+ *  MSX Emulator for ESP32
  * ============================================================================
  *
  * 【クレジットと謝辞】
@@ -59,7 +59,7 @@
  *  および開発者本人は一切の責任を負いません。利用者の責任において使用してください。
  *
  * 【注意事項】
- *  - 本プロジェクトは開発中であり、不具合や最適化不足なコードが含まれる場合があります。
+ *  - 本プロジェクトには、不具合や最適化不足なコードが含まれる場合があります。
  *  - キーボード配列等のローカライズに関しては、各自の環境に合わせて修正してください。
  *  - 本ソフトウェア内の各コアのライセンスは、FabGL、Marat Fayzullin氏 (fMSX License。VDP セクション)、
  *    z80core (MIT License) の各ポリシーに従います。
