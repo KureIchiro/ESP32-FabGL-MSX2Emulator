@@ -1,5 +1,7 @@
 Arduino版 アタリ仕様ジョイスティック - ESP32 UART変換器
 ======================================================
+(通信仕様と連射の細かい点は TECHNICAL.txt にあります)
+(The communication protocol and rapid-fire details are in TECHNICAL.txt.)
 
 概要
 ----
@@ -55,27 +57,6 @@ UART:
 
 1コン4ボタンモードのままほかの機種のエミュレータで使うと、ボタン4を
 離しているあいだは2Pとして扱われます。
-
-通信仕様
---------
-  ボーレート: 115200 bps
-  送信周期: 約12ms
-  送信順: コントローラー1、コントローラー2 (各1バイト)
-          1コン4ボタンモードではコントローラー1だけ (1バイト)
-
-各バイトのビット配置 (Active Low):
-  b7: ID (0=コントローラー1、1=コントローラー2)
-      1コン4ボタンモードではボタン4 (0=ON、1=OFF)
-  b6: ボタン3   b5: ボタン2   b4: ボタン1
-  b3: 右         b2: 左         b1: 下         b0: 上
-  ON=0、OFF=1
-
-連射SWをGNDに接続すると対応ボタンの連射が有効になります。
-連射の切り替え周期は約40msです。ボタン2はSTM32版との動作互換のため、
-ボタン1・3と反対の位相で切り替わります。ボタン4はボタン2と同じ位相です。
-
-Arduino IDEで Arduino Mega 2560 を選択して、このフォルダ内の
-Joystick_Converter_arduino.ino を書き込んでください。
 
 ライセンス
 ----------
@@ -143,28 +124,6 @@ Power-cycling returns to 2-controller 3-button mode.
 
 If 1-controller 4-button mode is used with the other emulators, the input is
 treated as player 2 while button 4 is released.
-
-Communication Protocol
-----------------------
-  Baud rate: 115200 bps
-  Transmit interval: approximately 12 ms
-  Byte order: Controller 1, then Controller 2 (one byte each)
-              Controller 1 only (one byte) in 1-controller 4-button mode
-
-Bit layout for each byte (active low):
-  b7: ID (0=Controller 1, 1=Controller 2)
-      Button 4 (0=ON, 1=OFF) in 1-controller 4-button mode
-  b6: Button 3   b5: Button 2   b4: Button 1
-  b3: Right      b2: Left      b1: Down      b0: Up
-  ON=0, OFF=1
-
-Connect a turbo switch to GND to enable rapid fire for its corresponding
-button. The rapid-fire toggle interval is approximately 40 ms. Button 2
-toggles in the opposite phase from Buttons 1 and 3 to match the STM32 version.
-Button 4 toggles in the same phase as Button 2.
-
-In Arduino IDE, select Arduino Mega 2560 and upload
-Joystick_Converter_arduino.ino from this folder.
 
 License
 -------
