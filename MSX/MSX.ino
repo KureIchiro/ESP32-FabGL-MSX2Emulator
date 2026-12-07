@@ -27,7 +27,7 @@
  *
  * [ Important Notes ]
  *  - This project may contain bugs or redundant code.
- *  - Localization (e.g., keyboard mappings) should be customized by the user.
+ *  - The keyboard layout (Japanese / US / Brazilian Expert / Brazilian Hotbit / Spanish / Italian) is chosen in the boot menu.
  *  - Subject to the license policies of FabGL, Marat Fayzullin (fMSX License; the VDP section) and z80core (MIT License).
  * ============================================================================
  */
@@ -60,7 +60,7 @@
  *
  * 【注意事項】
  *  - 本プロジェクトには、不具合や最適化不足なコードが含まれる場合があります。
- *  - キーボード配列等のローカライズに関しては、各自の環境に合わせて修正してください。
+ *  - キーボードの配列(日本語 / US / ブラジル Expert / ブラジル Hotbit / スペイン語 / イタリア語)は起動メニューで選びます。
  *  - 本ソフトウェア内の各コアのライセンスは、FabGL、Marat Fayzullin氏 (fMSX License。VDP セクション)、
  *    z80core (MIT License) の各ポリシーに従います。
  * ============================================================================
@@ -80,6 +80,7 @@
 #define EMU_SWITCH 0
 #endif
 #include <fabgl.h>
+#include "emu_settings.h"
 #include <vector>
 #include <algorithm>
 #include <WiFi.h>
@@ -123,6 +124,9 @@ struct Cart {
 Cart carts[3];
 
 #define KEYBORD_MAP (KeyboardLayout::JAPANESE)
+
+static const char *const KBD_NAME[KEYBOARD_LAYOUTS] = { "JAPANESE", "US ENGLISH", "BRAZIL EXPERT", "BRAZIL HOTBIT", "SPANISH", "ITALIAN" };
+static int kbdNow = (int)KEYBORD_MAP, kbdSel = (int)KEYBORD_MAP;
 
 #define USE_FDC
 
@@ -1579,18 +1583,29 @@ static String slotLabel(const String& s) {
   return s;
 }
 
+static void kbdLoad() {
+  kbdNow = emuSettingGet("kbd", (int)KEYBORD_MAP);
+  if (kbdNow < 0 || kbdNow >= KEYBOARD_LAYOUTS) kbdNow = (int)KEYBORD_MAP;
+  kbdSel = kbdNow;
+}
+static void kbdStep(int dir) {
+  const int s = (kbdSel + (dir < 0 ? KEYBOARD_LAYOUTS - 1 : 1)) % KEYBOARD_LAYOUTS;
+  if (emuSettingPut("kbd", s)) kbdSel = s;
+}
+
+static const int MENU_KBD = 9, MENU_SD = 10, MENU_Y0 = 22;
 #if EMU_SWITCH
-static const int MENU_NEXT = 9, MENU_RUN = 10, MENU_DY = 12;
+static const int MENU_NEXT = 11, MENU_RUN = 12, MENU_DY = 11;
 static int emuNext = -1;
 #else
-static const int MENU_RUN = 9, MENU_DY = 13;
+static const int MENU_RUN = 11, MENU_DY = 12;
 #endif
 static char menuShown[MENU_RUN + 3][56];
 static bool menuValid = false;
 static void bootMenuInvalidate() { menuValid = false; }
 
 static void bootMenuDraw(int cursor, bool hasDiskRom, const char* msg, bool capture) {
-  static const int X0 = 16, X1 = 303, Y0 = 28, DY = MENU_DY;
+  static const int X0 = 16, X1 = 303, Y0 = MENU_Y0, DY = MENU_DY;
   static const char* mouseName[3] = { "NONE", "PORT 1", "PORT 2" };
   if (!menuValid) {
     uiFillRect(0, 0, 319, 199, UI_BLUE);
@@ -1610,8 +1625,13 @@ static void bootMenuDraw(int cursor, bool hasDiskRom, const char* msg, bool capt
       case 6: case 7: case 8:
         snprintf(line, sizeof(line), "Joy B%d   : %s", i - 5, (capture && i == cursor) ? "PRESS A KEY..." : msxKeyName(joyKey[i - 6]));
         break;
+      case MENU_KBD:
+        snprintf(line, sizeof(line), "Keyboard : %s%s", KBD_NAME[kbdSel], kbdSel == kbdNow ? ""
+                 : strlen(KBD_NAME[kbdSel]) + 14 <= 25 ? " (AFTER RESET)" : " (RESET)");
+        break;
+      case MENU_SD: { char m[26]; emuSdLabel(m, sizeof(m)); snprintf(line, sizeof(line), "SD       : %s", m); break; }
 #if EMU_SWITCH
-      case MENU_NEXT: { char m[40]; emuNextLabel(emuNext, "MSX", m, sizeof(m)); snprintf(line, sizeof(line), "Next     : %.30s", m); break; }
+      case MENU_NEXT: { char m[26]; emuNextLabel(emuNext, "MSX", m, sizeof(m)); snprintf(line, sizeof(line), "Next     : %s", m); break; }
 #endif
       case MENU_RUN: snprintf(line, sizeof(line), "Run"); break;
     }
@@ -1627,6 +1647,10 @@ static void bootMenuDraw(int cursor, bool hasDiskRom, const char* msg, bool capt
   }
   const char* help = capture ? "PRESS A KEY (F6-F12:CANCEL)"
                    : (cursor >= 6 && cursor <= 8) ? "ENTER:SET KEY BS:NONE (MOUSE PAD)"
+                   : (cursor == MENU_KBD || cursor == MENU_SD) ? "LEFT/RIGHT:CHANGE (AFTER RESET)"
+#if EMU_SWITCH
+                   : cursor == MENU_NEXT ? "LEFT/RIGHT:SELECT ENTER:DECIDE"
+#endif
                                                   : "UP/DOWN:SELECT ENTER:CHANGE/RUN";
   const char* texts[2] = { help, msg ? msg : "" };
   for (int k = 0; k < 2; k++) {
@@ -1648,6 +1672,8 @@ static void bootMenu(bool hasDiskRom, bool hasFmPac) {
   items.push_back(6);
   items.push_back(7);
   items.push_back(8);
+  items.push_back(MENU_KBD);
+  items.push_back(MENU_SD);
 #if EMU_SWITCH
   items.push_back(MENU_NEXT);
 #endif
@@ -1684,6 +1710,15 @@ static void bootMenu(bool hasDiskRom, bool hasFmPac) {
       }
       if (sc == 0x75)      { pos = (pos + (int)items.size() - 1) % (int)items.size(); redraw = true; }
       else if (sc == 0x72) { pos = (pos + 1) % (int)items.size(); redraw = true; }
+#if EMU_SWITCH
+      else if (items[pos] == MENU_NEXT && (sc == 0x6B || sc == 0x7D)) { emuNext = emuNextStep(emuNext, -1, "MSX"); redraw = true; }
+      else if (items[pos] == MENU_NEXT && (sc == 0x74 || sc == 0x7A)) { emuNext = emuNextStep(emuNext, 1, "MSX"); redraw = true; }
+      else if (sc == 0x5A && items[pos] == MENU_NEXT) { msg = emuNextCommit(emuNext) ? nullptr : "NEXT.TXT WRITE ERROR"; redraw = true; }
+#endif
+      else if (items[pos] == MENU_SD && (sc == 0x6B || sc == 0x7D)) { emuSdStep(-1); redraw = true; }
+      else if (items[pos] == MENU_SD && (sc == 0x74 || sc == 0x7A || sc == 0x5A)) { emuSdStep(1); redraw = true; }
+      else if (items[pos] == MENU_KBD && (sc == 0x6B || sc == 0x7D)) { kbdStep(-1); redraw = true; }
+      else if (items[pos] == MENU_KBD && (sc == 0x74 || sc == 0x7A || sc == 0x5A)) { kbdStep(1); redraw = true; }
       else if (sc == 0x66 && items[pos] >= 6 && items[pos] <= 8) { joyKey[items[pos] - 6] = 0xFF; saveJoyKey(); redraw = true; }
       else if (sc == 0x5A) {
         int it = items[pos];
@@ -1708,10 +1743,6 @@ static void bootMenu(bool hasDiskRom, bool hasFmPac) {
           bootMouse = (bootMouse + 1) % 3;
         } else if (it >= 6 && it <= 8) {
           capture = true;
-#if EMU_SWITCH
-        } else if (it == MENU_NEXT) {
-          emuNext = emuNextCycle(emuNext, "MSX");
-#endif
         } else if (it == MENU_RUN) {
           bootAutoDiskBios();
           bootMenuDraw(it, hasDiskRom, "LOADING...", false);
@@ -2231,7 +2262,8 @@ void setup() {
   for (int i = 0; i < 12; i++) {
     msx_key_matrix[i] = 0xFF;
   }
-  initKeyMap(KEYBORD_MAP);
+  kbdLoad();
+  initKeyMap((KeyboardLayout)kbdNow);
 
   initSaveSystem();
 
@@ -2360,8 +2392,19 @@ void setup() {
   soundGenerator.play(true);
   psgGen.enable(true);
 
-  SPI.begin(SD_SCLK, SD_MISO, SD_MOSI, SD_CS);
-  if (SD.begin(SD_CS, SPI)) {
+  emuSdLoad(SD_SCLK, SD_MISO, SD_MOSI, SD_CS);
+  SPI.begin(emuSd.sclk, emuSd.miso, emuSd.mosi, emuSd.cs);
+  const bool sdOK = SD.begin(emuSd.cs, SPI);
+  if (!sdOK) {
+    displayMode = DisplayMode::UI;
+    uiFillRect(0, 0, 319, 199, UI_BLUE);
+    emuSdFailPick(PS2Controller.keyboard(), [](int row, const char *s, bool sel) {
+      const int y = 40 + row * 16;
+      uiFillRect(0, y - 3, 319, y + 9, sel ? UI_WHITE : UI_BLUE);
+      uiText(8, y, s, sel ? UI_BLUE : row == 0 ? UI_YELLOW : UI_WHITE, sel ? UI_WHITE : UI_BLUE);
+    });
+  }
+  if (sdOK) {
 #if EMU_SWITCH
     emuSwitchCheck("MSX");
 #endif

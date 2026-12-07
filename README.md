@@ -45,8 +45,8 @@ ESP32とFabGLライブラリを使用したMSXエミュレータです。技術�
 - **ボード**: ESP32 Dev Module（TTGO VGA32）。**ESP32 ボードマネージャ**: v2.0.5 (推奨)。**ライブラリ**: FabGL v1.0.9
 - **PSRAM**（ON = "Enabled"、OFF = "Disabled"）: PSRAMをONにするとソフトでのエラッタ対策が入り、20%程度速度が低下します。PSRAMをOFFにするとソフトでPSRAMを有効にし、エラッタ対策は入りません。但し、ESP32のリビジョンが3以降でないと不具合が発生するため、それ以外のリビジョンでは起動しなくしてあります。本プロジェクトではPSRAMをONにしても60FPSを達成している為、OFFにするメリットは明確にはありません。
 - **Partition Scheme**: MSX1 は "Default 4MB with SPIFFS" 等、MSX2 は "Huge APP" 等
-- **キーボード**: 各 .ino の `KEYBORD_MAP` で JAPANESE / US_ENGLISH / PORTUGUESE / SPANISH / ITALIAN を選びます。
-- **SD カードのピン**（`.ino` の先頭近く）: 使うボード（TTGO VGA32 = 既定、ORANGE ESPer、スイッチサイエンスの FabGL 開発ボード）のブロックを有効にしてください。FabGL 開発ボードでは 16 → 35、17 → 2 にジャンパしてください。
+- **キーボード**: 起動メニューの「Keyboard」で、PC のキーボードと MSX の BIOS に合わせて JAPANESE / US ENGLISH / BRAZIL EXPERT（Gradiente Expert）/ BRAZIL HOTBIT（Sharp Hotbit）/ SPANISH / ITALIAN を選びます（ESP32 に保存して次のリセットから使います）。選ぶまでは JAPANESE です。
+- **SD カードのピン**: 起動メニューの「SD」で MISO / MOSI のピン番号を選びます（MISO 2・MOSI 12 = TTGO VGA32 など、MISO 35・MOSI 12 = ORANGE ESPer など、MISO 35・MOSI 2 = スイッチサイエンスの FabGL 開発ボードなど。SCLK 14・CS 13 は共通）。ESP32 の中（NVS。全機種共通）に保存し、次のリセットから使います。SD カードが読めないときはピンを選ぶ画面が出ます（キーボードの ←→、Enter = 保存して再起動）。選ぶまでは `.ino` の先頭近くのピン（TTGO VGA32）を使います。FabGL 開発ボードでは 16 → 35、17 → 2 にジャンパしてください。
 - **MSX1 の DISK.ROM**: ソニー/フィリップス型（7FF8h〜7FFFh）は `#define DISK_IF_MEMORY_MAPPED` のまま、I/Oポート型（Microsol 等）はこの行をコメントアウト。FDD を使わないときは `#define USE_FDC` をコメントアウト。
 - **MSX2+ の画面**: 16:9 のモニタなどは `MSX2.ino` の `MSX2_WIDE_MONITOR` で合わせます（`TECHNICAL.md`）。
 - **EmuLauncher**（使うときだけ）: `EmuLauncher` のフォルダの `emu_switch.h` と `partitions.csv` を、スケッチのフォルダにコピーします（`EmuLauncher/README.md`）。
@@ -76,7 +76,9 @@ ROMマッパーは自動判別しません。ファイル名に識別子（半�
 | DiskA / DiskB | ドライブ1 / 2 のディスクイメージ |
 | Mouse | `NONE` / `PORT 1` / `PORT 2`（PS/2マウスをそのポートのMSXマウスにする） |
 | Joy B1〜B3 | マウスのポートのコントローラのボタン1〜3で押すキー |
-| Next | 次に起動する機種（EmuLauncher を使うときだけ） |
+| Keyboard | キーボードの配列: JAPANESE / US ENGLISH / BRAZIL EXPERT / BRAZIL HOTBIT / SPANISH / ITALIAN（←→ か Enter で変える。ESP32 に保存して次のリセットから使う） |
+| SD | SD カードのピン: MISO / MOSI（←→ か Enter で変える。ESP32 に保存して次のリセットから使う） |
+| Next | 次に起動する機種（EmuLauncher を使うときだけ）: ←→ で選び、Enter で決める（このとき SD カードに書き、「(NEXT AFTER RESET)」と出る） |
 | Run | 起動 |
 
 ## 操作（ファンクションキー）
@@ -132,8 +134,8 @@ MSX emulators for ESP32 using the FabGL library. Technical notes (slot layout, d
 - **Board**: ESP32 Dev Module (TTGO VGA32). **ESP32 Board Manager**: v2.0.5 (Recommended). **Library**: FabGL v1.0.9
 - **PSRAM** (ON = "Enabled", OFF = "Disabled"): With PSRAM ON, a software workaround for the chip errata is built in, and the speed drops by about 20%. With PSRAM OFF, the sketch enables PSRAM by itself without the workaround; this needs an ESP32 of chip revision 3 or later, so on other revisions a PSRAM OFF build does not start. This project already reaches 60 FPS with PSRAM ON, so there is no clear benefit in turning it OFF.
 - **Partition Scheme**: MSX1: "Default 4MB with SPIFFS" or similar, MSX2: "Huge APP" or similar
-- **Keyboard**: choose JAPANESE / US_ENGLISH / PORTUGUESE / SPANISH / ITALIAN with `KEYBORD_MAP` in each .ino.
-- **SD card pins** (near the top of the `.ino`): enable the block for your board (TTGO VGA32 = default, ORANGE ESPer, Switch Science FabGL board). On the FabGL board, add jumpers 16 → 35 and 17 → 2.
+- **Keyboard**: with the boot menu item `Keyboard`, choose JAPANESE / US ENGLISH / BRAZIL EXPERT (Gradiente Expert) / BRAZIL HOTBIT (Sharp Hotbit) / SPANISH / ITALIAN to match your PC keyboard and MSX BIOS (kept in the ESP32, used from the next reset). Until one is chosen, JAPANESE is used.
+- **SD card pins**: choose MISO / MOSI with the boot menu item `SD` (MISO 2 / MOSI 12 = TTGO VGA32 and similar boards, MISO 35 / MOSI 12 = ORANGE ESPer and similar, MISO 35 / MOSI 2 = Switch Science FabGL board and similar; SCLK 14 and CS 13 on all). The choice is kept in the ESP32 (NVS, shared by all machines) and used from the next reset. If the SD card cannot be read, a pin selection screen appears (keyboard: Left/Right, Enter = save and restart). Until pins are chosen, the pins near the top of the `.ino` are used (TTGO VGA32). On the FabGL board, add jumpers 16 → 35 and 17 → 2.
 - **MSX1 DISK.ROM**: Sony/Philips type (7FF8h-7FFFh): keep `#define DISK_IF_MEMORY_MAPPED`; I/O port type (Microsol etc.): comment it out. Without the FDD, comment out `#define USE_FDC`.
 - **MSX2+ display**: for 16:9 monitors etc. set `MSX2_WIDE_MONITOR` in `MSX2.ino` (`TECHNICAL.md`).
 - **EmuLauncher** (optional): copy `emu_switch.h` and `partitions.csv` from the `EmuLauncher` folder into the sketch folder (see `EmuLauncher/README.md`).
@@ -163,7 +165,9 @@ At power-on the boot menu appears. Up/Down = select, Enter = change / start (the
 | DiskA / DiskB | Disk image in drive 1 / 2 |
 | Mouse | `NONE` / `PORT 1` / `PORT 2` (a PS/2 mouse as the MSX mouse on that port) |
 | Joy B1-B3 | Keys pressed by buttons 1-3 of the controller on the mouse port |
-| Next | Machine to start next (EmuLauncher only) |
+| Keyboard | Keyboard layout: JAPANESE / US ENGLISH / BRAZIL EXPERT / BRAZIL HOTBIT / SPANISH / ITALIAN (Left/Right or Enter changes it; kept in the ESP32 and used from the next reset) |
+| SD | SD card pins: MISO / MOSI (Left/Right or Enter changes it; kept in the ESP32 and used from the next reset) |
+| Next | Machine to start next (EmuLauncher only): Left/Right = choose, Enter = decide (written to the SD card, shown as "(NEXT AFTER RESET)") |
 | Run | Start |
 
 ## Function Keys

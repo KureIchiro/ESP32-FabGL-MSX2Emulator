@@ -5,10 +5,12 @@
 enum class KeyboardLayout {
     JAPANESE,
     US_ENGLISH,
-    PORTUGUESE,
+    BRAZIL_EXPERT,
+    BRAZIL_HOTBIT,
     SPANISH,
     ITALIAN
 };
+#define KEYBOARD_LAYOUTS 6
 
 inline uint8_t key_map[256];
 inline uint8_t key_map_e0[256];
@@ -34,7 +36,8 @@ inline void keyHostClear() {
 void initKeyMap(KeyboardLayout layout);
 void setJapaneseKeyMap();
 void setUSKeyMap();
-void setPortugueseKeyMap();
+void setBrazilExpertKeyMap();
+void setBrazilHotbitKeyMap();
 void setSpanishKeyMap();
 void setItalianKeyMap();
 
@@ -114,8 +117,11 @@ inline void initKeyMap(KeyboardLayout layout) {
         case KeyboardLayout::US_ENGLISH:
             setUSKeyMap();
             break;
-        case KeyboardLayout::PORTUGUESE:
-            setPortugueseKeyMap();
+        case KeyboardLayout::BRAZIL_EXPERT:
+            setBrazilExpertKeyMap();
+            break;
+        case KeyboardLayout::BRAZIL_HOTBIT:
+            setBrazilHotbitKeyMap();
             break;
         case KeyboardLayout::SPANISH:
             setSpanishKeyMap();
@@ -154,20 +160,52 @@ inline void setUSKeyMap() {
     key_map[0x52] = 0x20;
     key_map[0x0E] = 0x21;
     key_map[0x61] = 0x25;
+    key_map_e0[0x2F] = 0x25;
     key_map_e0[0x11] = 0x64;
 }
 
-inline void setPortugueseKeyMap() {
+inline void setIsoKeyMap() {
     setUSKeyMap();
-    key_map[0x51] = 0x25;
-    key_map[0x71] = 0xA6;
-    key_map[0x6D] = 0xA7;
+    key_map[0x5D] = 0x21;
+    key_map[0x0E] = 0x14;
 }
 
 inline void setSpanishKeyMap() {
-    setUSKeyMap();
+    setIsoKeyMap();
 }
 
 inline void setItalianKeyMap() {
-    setUSKeyMap();
+    setIsoKeyMap();
+}
+
+inline void setBrazilCommonKeyMap() {
+    key_map[0x55] = 0x13;
+    key_map[0x71] = 0xA6;
+    key_map[0x6D] = 0xA7;
+    key_map_e0[0x11] = 0x64;
+}
+
+inline void setBrazilExpertKeyMap() {
+    setBrazilCommonKeyMap();
+    key_map[0x5D] = 0x14;
+    key_map[0x54] = 0x15;
+    key_map[0x5B] = 0x16;
+    key_map[0x52] = 0x17;
+    key_map[0x0E] = 0x20;
+    key_map[0x4C] = 0x21;
+    key_map[0x4A] = 0x24;
+    key_map[0x51] = 0x25;
+}
+
+inline void setBrazilHotbitKeyMap() {
+    setBrazilCommonKeyMap();
+    key_map[0x61] = 0x14;
+    key_map[0x54] = 0x15;
+    key_map[0x0E] = 0x16;
+    key_map[0x4C] = 0x17;
+    key_map[0x52] = 0x20;
+    key_map[0x5B] = 0x21;
+    key_map[0x5D] = 0x21;
+    key_map[0x51] = 0x24;
+    key_map[0x4A] = 0x25;
 }

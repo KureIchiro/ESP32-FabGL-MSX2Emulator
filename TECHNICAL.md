@@ -136,14 +136,39 @@
 
 ### 日本語以外のキーボード
 
-`KEYBORD_MAP` で US_ENGLISH / PORTUGUESE（ブラジル ABNT2）/ SPANISH / ITALIAN を選ぶと、各国版（インターナショナル）MSX のキーマトリクスへ **キーの位置で** 割り当てます。各国版 MSX は同じ位置のキーが同じマトリクスにつながっていて、印字だけが国ごとに違うためです（例: L の右のキーは US の `;`、スペインの `Ñ`、ブラジルの `Ç`、イタリアの `ò` で、どれも行1 bit7）。表示される文字は、その国の MSX の BIOS（MSX.ROM）で決まります。
+起動メニューの「Keyboard」で、PC のキーボードと MSX の BIOS（MSX.ROM）の組み合わせを選びます。表示される文字は BIOS で決まり、記号がキーマトリクスのどこにあるかは国（BIOS）で違います。
 
-| PCキーボード側        | MSXキー側（各国版）         |
+| Keyboard | PC のキーボード | MSX の BIOS | 割り当て方 |
+|---|---|---|---|
+| US ENGLISH | US 101/104 | 各国版（インターナショナル） | キーの位置（記号の印字も各国版と同じ） |
+| SPANISH | スペイン語（ISO） | スペイン版 | キーの位置。L の右の `Ñ` は MSX も `Ñ`。ほかの記号は MSX の印字になる |
+| ITALIAN | イタリア語（ISO） | 各国版（イタリアで売られた MSX のキーボードは各国版） | キーの位置。`ò` `à` `è` `ù` などのキーは、同じ位置の MSX の記号になる。1 の左の `\ \|` は MSX も `\` |
+| BRAZIL EXPERT | ブラジル ABNT2 | Gradiente Expert（MSX-BASIC 1.1） | 印字と同じ文字が出るキー（下の表） |
+| BRAZIL HOTBIT | ブラジル ABNT2 | Sharp Hotbit | 印字と同じ文字が出るキー（下の表） |
+
+| PCキーボード側        | MSXキー側（日本以外）       |
 |-----------------------|-----------------------------|
 | 右Alt (AltGr)         | CODE                        |
 | 左Alt                 | GRAPH                       |
-| `<` `>`（ISO キーボード） / ABNT2 の `/ ?` | DEAD（アクセント） |
+| Z の左のキー（ISO）/ アプリケーションキー | DEAD（アクセント。US ENGLISH / SPANISH / ITALIAN） |
 | PageUp / PageDown     | STOP                        |
+
+ブラジルの 2 機種は記号の並びが違うので、ABNT2 の記号のキーを次のように割り当てます。SHIFT と組み合わせた文字は ABNT2 の印字と違うことがあります。
+
+| ABNT2 のキー | BRAZIL EXPERT | BRAZIL HOTBIT |
+|---|---|---|
+| `' "`（1 の左） | `* @` | `¨`（アクセント）、SHIFT で `'` |
+| `` ´ ` ``（P の右） | `´`（アクセント） | `´`（アクセント） |
+| `[ {` | `[ ]` | `[ ]` |
+| `Ç` | `Ç` | `Ç` |
+| `~ ^` | `~`（アクセント） | `~`（アクセント） |
+| `] }` | `{ }` | `[ ]`（`]` は SHIFT） |
+| `\ \|`（Z の左） | なし | `\ ^` |
+| `; :` | `; :` | `< >` |
+| `/ ?` | `/ ?` | `/ ?` |
+| テンキーの `,` `.` | テンキーの `,` `.` | テンキーの `,` `.` |
+
+Gradiente Expert の MSX-BASIC 1.0 は各国版に近く、`Ç` 以外の記号のキーは印字と違う所があります。
 
 ### エミュレータ特殊操作
 
@@ -173,14 +198,13 @@ key_map[スキャンコード] = 0xRB;
 - `initKeyMap(layout)` : 起動時に選択された言語に応じてマップを初期化します（`KeyboardSystem.hpp`、MSX1 / MSX2+ 共通）。
 - `setCommonKeyMap()` : どの国でも同じキー（英字・数字・ファンクション・テンキー・カーソルなど）。
 - `setJapaneseKeyMap()` : 日本語JIS配列 → 日本の MSX。
-- `setUSKeyMap()` : US配列 → 各国版 MSX（位置で割り当て。右Alt = CODE）。
-- `setPortugueseKeyMap()` : ブラジル ABNT2 配列 → ブラジルの MSX（US と同じ位置の割り当てに、ABNT2 だけのキーを追加）。
-- `setSpanishKeyMap()` : スペイン語配列 → スペインの MSX（US と同じ位置の割り当て。Ñ は L の右 = 行1 bit7）。
-- `setItalianKeyMap()` : イタリア語配列 → イタリアの MSX（US と同じ位置の割り当て。ò は L の右 = 行1 bit7、`<` `>` は DEAD の位置）。
+- `setUSKeyMap()` : US配列 → 各国版 MSX（位置で割り当て。右Alt = CODE、Z の左のキーとアプリケーションキー = DEAD）。
+- `setIsoKeyMap()` : ISO 配列 → 各国版 MSX（US に加えて、Enter の左のキー = 行2 bit1、1 の左のキー = 行1 bit4）。`setSpanishKeyMap()`（スペイン版。Ñ は L の右 = 行1 bit7）と `setItalianKeyMap()`（各国版）が使う。
+- `setBrazilExpertKeyMap()` / `setBrazilHotbitKeyMap()` : ブラジル ABNT2 配列 → Gradiente Expert / Sharp Hotbit（印字と同じ文字が出るキーへ。上の表）。
 
 ### 修正・追加の手順
 
-1. MSXのテクニカルデータブック等で「キーマトリクス表」を確認します。
+1. MSXのテクニカルデータブック等で「キーマトリクス表」を確認します（国ごとの表は msx.org の Keyboard Matrices や openMSX の unicodemap が参考になります。記号の位置は国で違います）。
 2. 変更したいキーの Row と Bit を特定します。
 3. 対応する言語の関数（`set...KeyMap`）内で、PCキーボードのスキャンコードに対して「`0x(Row)(Bit)`」を代入してください。
 
@@ -320,14 +344,39 @@ Numbers and "`*`", "`/`", "`-`", "`+`", "`.`" on the keypad work as the MSX nume
 
 ### Non-Japanese Keyboards
 
-With `KEYBORD_MAP` set to US_ENGLISH / PORTUGUESE (Brazilian ABNT2) / SPANISH / ITALIAN, keys are mapped **by position** onto the international MSX key matrix. On international MSX machines a key at a given position is wired to the same matrix bit in every country; only the printed character differs (e.g. the key right of L is `;` in the US, `Ñ` in Spain, `Ç` in Brazil and `ò` in Italy, all row 1 bit 7). The character produced is decided by that country's MSX BIOS (MSX.ROM).
+With the boot menu item `Keyboard`, choose the combination of PC keyboard and MSX BIOS (MSX.ROM). The characters produced are decided by the BIOS, and where the symbols are in the key matrix differs between countries (BIOSes).
 
-| PC Keyboard           | MSX Key (international)     |
+| Keyboard | PC keyboard | MSX BIOS | Mapping |
+|---|---|---|---|
+| US ENGLISH | US 101/104 | International | By key position (the symbols are printed the same as on the international MSX) |
+| SPANISH | Spanish (ISO) | Spanish | By key position. `Ñ` right of L is `Ñ` on the MSX too; the other symbols are those of the MSX |
+| ITALIAN | Italian (ISO) | International (the MSX machines sold in Italy had the international keyboard) | By key position. The `ò` `à` `è` `ù` keys give the MSX symbol at the same position; the `\ \|` key left of 1 is `\` on the MSX too |
+| BRAZIL EXPERT | Brazilian ABNT2 | Gradiente Expert (MSX-BASIC 1.1) | The MSX key that gives the printed character (table below) |
+| BRAZIL HOTBIT | Brazilian ABNT2 | Sharp Hotbit | The MSX key that gives the printed character (table below) |
+
+| PC Keyboard           | MSX Key (non-Japanese)      |
 |-----------------------|-----------------------------|
 | Right Alt (AltGr)     | CODE                        |
 | Left Alt              | GRAPH                       |
-| `<` `>` (ISO keyboards) / ABNT2 `/ ?` | DEAD (accent) |
+| Key left of Z (ISO) / Application key | DEAD (accent; US ENGLISH / SPANISH / ITALIAN) |
 | PageUp / PageDown     | STOP                        |
+
+The two Brazilian machines place the symbols differently, so the ABNT2 symbol keys are mapped as follows. Characters typed with SHIFT may differ from the ABNT2 print.
+
+| ABNT2 key | BRAZIL EXPERT | BRAZIL HOTBIT |
+|---|---|---|
+| `' "` (left of 1) | `* @` | `¨` (accent), `'` with SHIFT |
+| `` ´ ` `` (right of P) | `´` (accent) | `´` (accent) |
+| `[ {` | `[ ]` | `[ ]` |
+| `Ç` | `Ç` | `Ç` |
+| `~ ^` | `~` (accent) | `~` (accent) |
+| `] }` | `{ }` | `[ ]` (`]` with SHIFT) |
+| `\ \|` (left of Z) | none | `\ ^` |
+| `; :` | `; :` | `< >` |
+| `/ ?` | `/ ?` | `/ ?` |
+| keypad `,` `.` | keypad `,` `.` | keypad `,` `.` |
+
+On the Gradiente Expert with MSX-BASIC 1.0 (close to the international layout), some symbol keys other than `Ç` differ from the print.
 
 ### Emulator Special Commands
 
@@ -356,14 +405,13 @@ Maps 0x5A (PS/2 Enter) to MSX Row 7, Bit 7 (RETURN).
 - `initKeyMap(layout)` : Initializes the map based on the selected language (`KeyboardSystem.hpp`, shared by MSX1 and MSX2+).
 - `setCommonKeyMap()` : Keys that are the same in every country (letters, digits, function keys, keypad, cursor keys...).
 - `setJapaneseKeyMap()` : Japanese JIS layout → Japanese MSX.
-- `setUSKeyMap()` : US layout → international MSX (positional; Right Alt = CODE).
-- `setPortugueseKeyMap()` : Brazilian ABNT2 layout → Brazilian MSX (US positional mapping plus the ABNT2-only keys).
-- `setSpanishKeyMap()` : Spanish layout → Spanish MSX (US positional mapping; Ñ is right of L = row 1 bit 7).
-- `setItalianKeyMap()` : Italian layout → Italian MSX (US positional mapping; ò is right of L = row 1 bit 7, `<` `>` is the DEAD position).
+- `setUSKeyMap()` : US layout → international MSX (positional; Right Alt = CODE, the key left of Z and the Application key = DEAD).
+- `setIsoKeyMap()` : ISO layouts → international MSX (US plus: key left of Enter = row 2 bit 1, key left of 1 = row 1 bit 4). Used by `setSpanishKeyMap()` (Spanish MSX; Ñ is right of L = row 1 bit 7) and `setItalianKeyMap()` (international MSX).
+- `setBrazilExpertKeyMap()` / `setBrazilHotbitKeyMap()` : Brazilian ABNT2 layout → Gradiente Expert / Sharp Hotbit (the key that gives the printed character; table above).
 
 ### Steps to Modify/Add
 
-1. Consult the "Keyboard Matrix Table" in an MSX technical manual.
+1. Consult the "Keyboard Matrix Table" in an MSX technical manual (per-country tables: msx.org "Keyboard Matrices" and the openMSX unicodemaps; the symbol positions differ between countries).
 2. Identify the Row and Bit for the key you wish to change.
 3. Assign the "`0x(Row)(Bit)`" value to the PC scan code inside the relevant language function.
 

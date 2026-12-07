@@ -69,6 +69,7 @@
 #define EMU_SWITCH 0
 #endif
 #include <fabgl.h>
+#include "emu_settings.h"
 #include <vector>
 #include <algorithm>
 #include <WiFi.h>
@@ -99,6 +100,9 @@
 #endif
 
 #define KEYBORD_MAP (KeyboardLayout::JAPANESE)
+
+static const char *const KBD_NAME[KEYBOARD_LAYOUTS] = { "JAPANESE", "US ENGLISH", "BRAZIL EXPERT", "BRAZIL HOTBIT", "SPANISH", "ITALIAN" };
+static int kbdNow = (int)KEYBORD_MAP, kbdSel = (int)KEYBORD_MAP;
 
 // TTGO VGA32
 #define SD_SCLK 14
@@ -776,18 +780,29 @@ static void saveJoyKey() {
   f.close();
 }
 
+static void kbdLoad() {
+  kbdNow = emuSettingGet("kbd", (int)KEYBORD_MAP);
+  if (kbdNow < 0 || kbdNow >= KEYBOARD_LAYOUTS) kbdNow = (int)KEYBORD_MAP;
+  kbdSel = kbdNow;
+}
+static void kbdStep(int dir) {
+  const int s = (kbdSel + (dir < 0 ? KEYBOARD_LAYOUTS - 1 : 1)) % KEYBOARD_LAYOUTS;
+  if (emuSettingPut("kbd", s)) kbdSel = s;
+}
+
+static const int MENU_KBD = 9, MENU_SD = 10, MENU_Y0 = 32;
 #if EMU_SWITCH
-static const int MENU_NEXT = 9, MENU_RUN = 10, MENU_DY = 13;
+static const int MENU_NEXT = 11, MENU_RUN = 12, MENU_DY = 11;
 static int emuNext = -1;
 #else
-static const int MENU_RUN = 9, MENU_DY = 14;
+static const int MENU_RUN = 11, MENU_DY = 12;
 #endif
 static char menuShown[MENU_RUN + 3][72];
 static bool menuValid = false;
 static void bootMenuInvalidate() { menuValid = false; }
 
 static void bootMenuDraw(const BootConfig &c, int cursor, bool hasDiskRom, const char *msg, bool capture) {
-  static const int X0 = 40, X1 = MSX2_SCREEN_W - 41, Y0 = 40, DY = MENU_DY;
+  static const int X0 = 40, X1 = MSX2_SCREEN_W - 41, Y0 = MENU_Y0, DY = MENU_DY;
   if (!menuValid) {
     uiFillRect(0, 0, MSX2_SCREEN_W - 1, MSX2_SCREEN_H - 1, UI_BLUE);
     uiText(X0, 14, "MSX2+ BOOT MENU", UI_WHITE, UI_BLUE);
@@ -808,6 +823,8 @@ static void bootMenuDraw(const BootConfig &c, int cursor, bool hasDiskRom, const
       case 6: case 7: case 8:
         snprintf(line, sizeof(line), "Joy B%d   : %s", i - 5, (capture && i == cursor) ? "PRESS A KEY..." : msxKeyName(joyKey[i - 6]));
         break;
+      case MENU_KBD: snprintf(line, sizeof(line), "Keyboard : %s%s", KBD_NAME[kbdSel], kbdSel == kbdNow ? "" : " (AFTER RESET)"); break;
+      case MENU_SD: { char m[48]; emuSdLabel(m, sizeof(m)); snprintf(line, sizeof(line), "SD       : %s", m); break; }
 #if EMU_SWITCH
       case MENU_NEXT: { char m[48]; emuNextLabel(emuNext, "MSX2", m, sizeof(m)); snprintf(line, sizeof(line), "Next     : %s", m); break; }
 #endif
@@ -825,6 +842,10 @@ static void bootMenuDraw(const BootConfig &c, int cursor, bool hasDiskRom, const
   }
   const char *help = capture ? "PRESS THE KEY FOR THIS JOYSTICK BUTTON (F6-F12: CANCEL)"
                    : (cursor >= 6 && cursor <= 8) ? "ENTER: SET KEY   BACKSPACE: NONE   (FOR MOUSE PORT PAD)"
+                   : (cursor == MENU_KBD || cursor == MENU_SD) ? "LEFT/RIGHT/ENTER: CHANGE   (SAVED IN ESP32, USED AFTER RESET)"
+#if EMU_SWITCH
+                   : cursor == MENU_NEXT ? "LEFT/RIGHT: SELECT   ENTER: DECIDE (WRITTEN TO SD)"
+#endif
                                                   : "UP/DOWN: SELECT   ENTER: CHANGE / RUN";
   const char *texts[2] = { help, msg ? msg : "" };
   for (int k = 0; k < 2; k++) {
@@ -858,6 +879,8 @@ static void bootMenu(BootConfig &c, bool hasDiskRom, bool hasFmPac) {
   items.push_back(6);
   items.push_back(7);
   items.push_back(8);
+  items.push_back(MENU_KBD);
+  items.push_back(MENU_SD);
 #if EMU_SWITCH
   items.push_back(MENU_NEXT);
 #endif
@@ -893,6 +916,15 @@ static void bootMenu(BootConfig &c, bool hasDiskRom, bool hasFmPac) {
       }
       if (sc == 0x75)      { pos = (pos + (int)items.size() - 1) % (int)items.size(); redraw = true; }
       else if (sc == 0x72) { pos = (pos + 1) % (int)items.size(); redraw = true; }
+#if EMU_SWITCH
+      else if (items[pos] == MENU_NEXT && (sc == 0x6B || sc == 0x7D)) { emuNext = emuNextStep(emuNext, -1, "MSX2"); redraw = true; }
+      else if (items[pos] == MENU_NEXT && (sc == 0x74 || sc == 0x7A)) { emuNext = emuNextStep(emuNext, 1, "MSX2"); redraw = true; }
+      else if (sc == 0x5A && items[pos] == MENU_NEXT) { msg = emuNextCommit(emuNext) ? nullptr : "NEXT.TXT WRITE ERROR"; redraw = true; }
+#endif
+      else if (items[pos] == MENU_SD && (sc == 0x6B || sc == 0x7D)) { emuSdStep(-1); redraw = true; }
+      else if (items[pos] == MENU_SD && (sc == 0x74 || sc == 0x7A || sc == 0x5A)) { emuSdStep(1); redraw = true; }
+      else if (items[pos] == MENU_KBD && (sc == 0x6B || sc == 0x7D)) { kbdStep(-1); redraw = true; }
+      else if (items[pos] == MENU_KBD && (sc == 0x74 || sc == 0x7A || sc == 0x5A)) { kbdStep(1); redraw = true; }
       else if (sc == 0x66 && items[pos] >= 6 && items[pos] <= 8) { joyKey[items[pos] - 6] = 0xFF; saveJoyKey(); redraw = true; }
       else if (sc == 0x5A) {
         int it = items[pos];
@@ -917,10 +949,6 @@ static void bootMenu(BootConfig &c, bool hasDiskRom, bool hasFmPac) {
           if (sel != "") c.disk[d] = (sel == ITEM_NONE) ? "" : sel;
         } else if (it >= 6 && it <= 8) {
           capture = true;
-#if EMU_SWITCH
-        } else if (it == MENU_NEXT) {
-          emuNext = emuNextCycle(emuNext, "MSX2");
-#endif
         } else if (it == MENU_RUN) {
           bootAutoDiskBios(c);
           bootMenuDraw(c, it, hasDiskRom, "LOADING...", false);
@@ -1159,7 +1187,8 @@ void setup() {
 
   PS2Controller.begin(PS2Preset::KeyboardPort0_MousePort1, fabgl::KbdMode::NoVirtualKeys);
   PS2Controller.keyboard()->begin(GPIO_NUM_33, GPIO_NUM_32, false, false);
-  initKeyMap(KEYBORD_MAP);
+  kbdLoad();
+  initKeyMap((KeyboardLayout)kbdNow);
 
   printHeap("before VGA");
   DisplayController.begin();
@@ -1246,8 +1275,16 @@ void setup() {
   soundGenerator.setVolume(64);
   soundGenerator.play(true);
 
-  SPI.begin(SD_SCLK, SD_MISO, SD_MOSI, SD_CS);
-  if (!SD.begin(SD_CS, SPI)) haltWithMessage("SD CARD NOT FOUND");
+  emuSdLoad(SD_SCLK, SD_MISO, SD_MOSI, SD_CS);
+  SPI.begin(emuSd.sclk, emuSd.miso, emuSd.mosi, emuSd.cs);
+  if (!SD.begin(emuSd.cs, SPI)) {
+    uiFillRect(0, 0, MSX2_SCREEN_W - 1, MSX2_SCREEN_H - 1, UI_BLUE);
+    emuSdFailPick(PS2Controller.keyboard(), [](int row, const char *s, bool sel) {
+      const int y = 40 + row * 16;
+      uiFillRect(0, y - 3, MSX2_SCREEN_W - 1, y + 9, sel ? UI_WHITE : UI_BLUE);
+      uiText(16, y, s, sel ? UI_BLUE : row == 0 ? UI_YELLOW : UI_WHITE, sel ? UI_WHITE : UI_BLUE);
+    });
+  }
 #if EMU_SWITCH
   emuSwitchCheck("MSX2");
 #endif
