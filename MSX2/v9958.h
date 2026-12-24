@@ -31,6 +31,8 @@ struct VdpState {
 
 void vdpInit(uint8_t *vram, uint8_t **rows, uint8_t syncBits);
 void vdpReset();
+void vdpSetLineCycles(int cycles);
+void vdpInvalidate();
 void vdpSetV9938(bool v9938);
 bool vdpIsV9938();
 void vdpSetSpriteNoLimit(bool on);
@@ -59,6 +61,7 @@ struct VdpProf {
   uint32_t hsLines, adjLines;
   uint32_t sprLines;
   uint32_t sprVis;
+  uint32_t vioCycles;
   uint32_t cmdCycles[16];
   uint32_t cmdCount[16];
   uint32_t cmdDots;

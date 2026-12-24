@@ -34,6 +34,14 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#if defined(__has_include)
+#if __has_include("z80core_config.h")
+#include "z80core_config.h"
+#endif
+#endif
+#ifndef Z80CORE_CODE_PAGES
+#define Z80CORE_CODE_PAGES 8
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -59,6 +67,17 @@ struct z80 {
   uint8_t (*in)(z80_t *z, uint16_t port);
   void (*out)(z80_t *z, uint16_t port, uint8_t value);
   void *user;
+  const uint8_t *code_b, *code_s, *code_e;
+  uint32_t changed;
+  uint32_t lp_pc, lp_regs[8];
+  uint32_t lp_stamp, lp_total, lp_base;
+  uint32_t lp_idle;
+  uint8_t code_lo[Z80CORE_CODE_PAGES], code_hi[Z80CORE_CODE_PAGES];
+  uint8_t code_at;
+  uint8_t map_changed;
+#ifdef Z80CORE_FIELDS
+  Z80CORE_FIELDS
+#endif
 };
 
 #define z80_state_size offsetof(z80_t, rpage)
@@ -68,6 +87,7 @@ void z80core_reset(z80_t *z);
 int  z80core_run(z80_t *z, int cycles);
 void z80core_nmi(z80_t *z);
 uint8_t z80core_get_r(const z80_t *z);
+void z80core_map_changed(z80_t *z);
 int  z80core_int(z80_t *z, uint8_t vector);
 int  z80core_nmi_now(z80_t *z);
 extern const uint8_t z80core_cyc_op[256], z80core_cyc_cb[256], z80core_cyc_ed[256];

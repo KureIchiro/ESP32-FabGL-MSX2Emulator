@@ -59,6 +59,13 @@ struct z80 {
   uint8_t (*in)(z80_t *z, uint16_t port);
   void (*out)(z80_t *z, uint16_t port, uint8_t value);
   void *user;
+  const uint8_t *code_b, *code_s, *code_e;
+  uint32_t changed;
+  uint32_t lp_pc, lp_regs[8];
+  uint32_t lp_stamp, lp_total, lp_base;
+  uint32_t lp_idle;
+  uint8_t code_ok, code_lo[8], code_hi[8];
+  uint8_t map_changed;
 };
 
 #define z80_state_size offsetof(z80_t, rpage)
@@ -68,6 +75,7 @@ void z80core_reset(z80_t *z);
 int  z80core_run(z80_t *z, int cycles);
 void z80core_nmi(z80_t *z);
 uint8_t z80core_get_r(const z80_t *z);
+void z80core_map_changed(z80_t *z);
 int  z80core_int(z80_t *z, uint8_t vector);
 int  z80core_nmi_now(z80_t *z);
 extern const uint8_t z80core_cyc_op[256], z80core_cyc_cb[256], z80core_cyc_ed[256];

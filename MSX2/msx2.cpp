@@ -25,8 +25,6 @@ extern "C" {
   void WrZ80Slow(uint16_t a, uint8_t v);
   uint8_t RdZ80(uint16_t a);
   void WrZ80(uint16_t a, uint8_t v);
-  uint8_t InZ80(uint16_t port);
-  void OutZ80(uint16_t port, uint8_t v);
 }
 
 static MSX2_DRAM uint8_t emptyPage[0x2000];
@@ -123,7 +121,7 @@ static void updateMemoryMap();
 #if MSX2_PROFILE
 enum { PN_BANK, PN_MAP, PN_IRQ, PN_HALT, PN_COUNT };
 static uint32_t profN[PN_COUNT];
-static uint32_t profMapCyc, profVioCyc;
+static uint32_t profMapCyc;
 #define PROF_COUNT(i) (profN[i]++)
 #else
 #define PROF_COUNT(i) ((void)0)
@@ -242,11 +240,15 @@ static void mapperUpdatePages() {
   }
 }
 
+static uint8_t *ffPage, ffByte;
+static inline void ffRestore() { if (ffPage) { ffPage[0x1FFF] = ffByte; ffPage = nullptr; } }
+
 static void updateMemoryMap() {
 #if MSX2_PROFILE
   uint32_t t0 = msx2ProfClock();
   PROF_COUNT(PN_MAP);
 #endif
+  ffRestore();
   for (int p = 0; p < 8; p++) {
     int sh = (p >> 1) * 2;
     int prim = (psr >> sh) & 3;
@@ -255,7 +257,16 @@ static void updateMemoryMap() {
     op_map[p] = msx2_rd_map[p] = rd ? rd : emptyPage;
     msx2_wr_map[p] = pageWr[prim][sub][p];
   }
-  if (expanded[psr >> 6]) msx2_rd_map[7] = nullptr;
+  if (expanded[psr >> 6]) {
+    uint8_t *p = msx2_wr_map[7];
+    if (p && p == op_map[7] && p != op_map[1] && p != op_map[3] && p != op_map[5]) {
+      ffPage = p;
+      ffByte = p[0x1FFF];
+      p[0x1FFF] = (uint8_t)~ssr[psr >> 6];
+    } else {
+      msx2_rd_map[7] = nullptr;
+    }
+  }
   diskVisible = diskRom && ((psr >> 2) & 3) == 3 && ((ssr[3] >> 2) & 3) == 2;
   if (diskVisible) msx2_rd_map[3] = nullptr;
   fmpacVisible = fmpac.rom && ((psr >> 2) & 3) == 2;
@@ -263,6 +274,7 @@ static void updateMemoryMap() {
   int p2 = (psr >> 4) & 3;
   sccReadable = (p2 == 1 || p2 == 2) && cart[p2].sccActive;
   if (sccReadable) msx2_rd_map[4] = nullptr;
+  msx2_cpu.map_changed = 1;
 #if MSX2_PROFILE
   profMapCyc += msx2ProfClock() - t0;
 #endif
@@ -420,19 +432,8 @@ static inline void writeByte(uint16_t a, uint8_t v) {
   writeSpecial(a, v);
 }
 
-static uint8_t MSX2_FAST readIO(uint8_t p) {
+uint8_t MSX2_FAST msx2In(uint8_t p) {
   switch (p) {
-    case 0x98: case 0x99: case 0x9A: case 0x9B: {
-#if MSX2_PROFILE
-      uint32_t t0 = msx2ProfClock();
-      uint8_t v = vdpReadPort(p & 3);
-      profVioCyc += msx2ProfClock() - t0;
-#else
-      uint8_t v = vdpReadPort(p & 3);
-#endif
-      if (MSX2_UNLIKELY(msx2_cpu.irq) && !vdpIrq()) msx2_cpu.irq = 0;
-      return v;
-    }
     case 0xA2:
       if (psgAddr == 14) {
         int port = (psgReg[15] >> 6) & 1;
@@ -459,20 +460,8 @@ static uint8_t MSX2_FAST readIO(uint8_t p) {
   }
 }
 
-static void MSX2_FAST writeIO(uint8_t p, uint8_t v) {
+void MSX2_FAST msx2Out(uint8_t p, uint8_t v) {
   switch (p) {
-    case 0x98: case 0x99: case 0x9A: case 0x9B:
-#if MSX2_PROFILE
-    {
-      uint32_t t0 = msx2ProfClock();
-      vdpWritePort(p & 3, v);
-      profVioCyc += msx2ProfClock() - t0;
-    }
-#else
-      vdpWritePort(p & 3, v);
-#endif
-      if (MSX2_UNLIKELY(msx2_cpu.irq) && !vdpIrq()) msx2_cpu.irq = 0;
-      return;
     case 0xA0: psgAddr = v & 15; return;
     case 0xA1:
       if (psgAddr == 15 && mousePort && ((psgReg[15] ^ v) & (mousePort == 1 ? 0x10 : 0x20))) mouseStrobe();
@@ -514,8 +503,6 @@ uint8_t MSX2_FAST RdZ80(uint16_t a)         { return readByte(a); }
 void MSX2_FAST WrZ80(uint16_t a, uint8_t v) { writeByte(a, v); }
 uint8_t MSX2_FAST RdZ80Slow(uint16_t a)         { return readSpecial(a); }
 void MSX2_FAST WrZ80Slow(uint16_t a, uint8_t v) { writeSpecial(a, v); }
-uint8_t MSX2_FAST InZ80(uint16_t port)      { return readIO((uint8_t)port); }
-void MSX2_FAST OutZ80(uint16_t port, uint8_t v) { writeIO((uint8_t)port, v); }
 }
 
 int vdpLineCycle() {
@@ -527,6 +514,7 @@ int vdpLineCycle() {
 void msx2SetCpuCycles(int n) {
   if (n < 100) n = 100;
   cpuCyclesPerLine = n;
+  vdpSetLineCycles(n);
 }
 int msx2GetCpuCycles() { return cpuCyclesPerLine; }
 
@@ -552,7 +540,7 @@ static struct {
 static void profClear() {
   memset(&profW, 0, sizeof(profW));
   memset(profN, 0, sizeof(profN));
-  profMapCyc = profVioCyc = 0;
+  profMapCyc = 0;
   memset(vdpProf(), 0, sizeof(VdpProf));
 }
 
@@ -564,7 +552,7 @@ static MSX2_PROF_COLD void profEndFrame(uint32_t run, uint32_t vdp, uint32_t z80
     profW.opCycles[i] += v->cmdCycles[i];
     profW.opCount[i] += v->cmdCount[i];
   }
-  const uint32_t t[PT_COUNT] = { run, vdp, v->sprCycles, v->outCycles, z80, profVioCyc, cmd, profMapCyc };
+  const uint32_t t[PT_COUNT] = { run, vdp, v->sprCycles, v->outCycles, z80, v->vioCycles, cmd, profMapCyc };
   for (int i = 0; i < PT_COUNT; i++) {
     profW.sum[i] += t[i];
     if (t[i] > profW.max[i]) profW.max[i] = t[i];
@@ -590,7 +578,7 @@ static MSX2_PROF_COLD void profEndFrame(uint32_t run, uint32_t vdp, uint32_t z80
   profW.frames++;
   memset(v, 0, sizeof(*v));
   memset(profN, 0, sizeof(profN));
-  profMapCyc = profVioCyc = 0;
+  profMapCyc = 0;
 }
 
 static void profAppend(char *buf, int size, int *pos, const char *fmt, ...) {
@@ -704,6 +692,9 @@ void msx2Reset() {
 }
 
 static uint32_t lineClock;
+#ifndef ARDUINO
+void msx2RamReal(bool real) { if (ffPage) { uint8_t t = ffPage[0x1FFF]; if (real) { ffPage[0x1FFF] = ffByte; ffByte = t; } else { ffPage[0x1FFF] = ffByte; ffByte = t; } } }
+#endif
 uint32_t msx2LineClock() { return lineClock; }
 
 void MSX2_FAST msx2RunFrame() {

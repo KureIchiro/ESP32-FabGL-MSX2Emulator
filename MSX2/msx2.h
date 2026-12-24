@@ -35,6 +35,9 @@ void msx2SetRom(int prim, int sub, uint16_t addr, uint8_t *rom, uint32_t size);
 void msx2Reset();
 void msx2RunFrame();
 
+uint8_t msx2In(uint8_t port);
+void msx2Out(uint8_t port, uint8_t v);
+
 void msx2SetCpuCycles(int cyclesPerLine);
 int  msx2GetCpuCycles();
 

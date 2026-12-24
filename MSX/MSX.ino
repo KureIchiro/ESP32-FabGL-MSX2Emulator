@@ -83,7 +83,6 @@
 #include "emu_settings.h"
 #include <vector>
 #include <algorithm>
-#include <WiFi.h>
 #include "soc/rtc_wdt.h"
 #include "esp_task_wdt.h"
 #ifndef BOARD_HAS_PSRAM
@@ -96,32 +95,13 @@
 #else
 #define psramFixMissing() (ESP.getChipRevision() < 3)
 #endif
-#include "tms9918a.h"
-#include "z80core.h"
+#include "msx1.h"
 #include "KeyboardSystem.hpp"
 #include "JoyKeys.hpp"
 
 #define SD_ROOT "/MSX1"
 #include "wd2793.h"
 #include "emu2413.h"
-
-enum MapperType { MAPPER_NONE,
-                  MAPPER_KONAMI,
-                  MAPPER_ASCII8,
-                  MAPPER_ASCII16,
-                  MAPPER_RTYPE,
-                  MAPPER_SCC,
-                  MAPPER_FMPAC };
-
-struct Cart {
-  uint8_t* rom;
-  uint32_t mask8k;
-  MapperType mapper;
-  int banks[4];
-  uint8_t* pages[4];
-  bool sccActive;
-};
-Cart carts[3];
 
 #define KEYBORD_MAP (KeyboardLayout::JAPANESE)
 
@@ -152,37 +132,8 @@ static int kbdNow = (int)KEYBORD_MAP, kbdSel = (int)KEYBORD_MAP;
 // #define SD_MOSI 2
 // #define SD_CS   13
 
-#define VDP_SAVE_SIZE offsetof(struct tms9918a, rasterbuffer0)
 #define VRAM_SIZE 16384
-
-extern "C" {
-  int readByte(void* self, int addr);
-  void writeByte(void* self, int addr, int val);
-  int readIO(void* context, int port);
-  void writeIO(void* context, int port, int val);
-
-  extern z80_t cpu;
-
-  uint8_t RdZ80Slow(uint16_t Addr);
-  void WrZ80Slow(uint16_t Addr, uint8_t Value);
-  uint8_t InZ80(uint16_t Port);
-  void OutZ80(uint16_t Port, uint8_t Value);
-}
-
-z80_t cpu;
-
-uint8_t IRAM_ATTR RdZ80Slow(uint16_t Addr) {
-  return (uint8_t)readByte(NULL, Addr);
-}
-void IRAM_ATTR WrZ80Slow(uint16_t Addr, uint8_t Value) {
-  writeByte(NULL, Addr, Value);
-}
-uint8_t IRAM_ATTR InZ80(uint16_t Port) {
-  return (uint8_t)readIO(NULL, Port);
-}
-void IRAM_ATTR OutZ80(uint16_t Port, uint8_t Value) {
-  writeIO(NULL, Port, Value);
-}
+static_assert(VDP_SAVE_SIZE == 60 && sizeof(FmPac) == 12, "the state files of the earlier versions");
 
 void listROMs();
 void updateKeyboard();
@@ -194,15 +145,6 @@ void flashStatus(const char* message, int ms);
 bool loadSdToPsram(int drive, String path);
 bool savePsramToSd(int drive, String path);
 void clearCanvasDouble();
-
-struct FmPac {
-  uint8_t* sram;
-  uint8_t bankMask, enable, bank, r1ffe, r1fff;
-  bool sramOn;
-};
-FmPac fmpac;
-int fmpacSlot = 0;
-volatile uint32_t fmpacSramWrites;
 
 fabgl::VGAController DisplayController;
 fabgl::SoundGenerator soundGenerator(SOUND_RATE);
@@ -221,12 +163,12 @@ struct StateSaveData {
 uint8_t* psram_slots[5] = { NULL, NULL, NULL, NULL, NULL };
 const size_t SAVE_BUFFER_SIZE = 100 * 1024;
 StateSaveData tempState;
-bool isPaused = false;
+volatile bool isPaused = false;
+static volatile bool cpuStopped = false;
 
 static const int CPU_SPEEDS[3] = { 228, 300, 400 };
 static const char *const CPU_SPEED_NAMES[3] = { "CPU: Normal", "CPU: High", "CPU: Super" };
 static int cpuSpeed = 0;
-static volatile int cpuCyclesPerLine = 228;
 enum class SaveMode { NONE,
                       GAME_TO_PSRAM,
                       PSRAM_TO_GAME,
@@ -239,8 +181,6 @@ struct Drive {
   size_t size = 0;
 };
 Drive drives[2];
-static uint32_t fdcLines;
-uint32_t fdcLineClock() { return fdcLines; }
 char drive_filepath[2][256];
 size_t drive_imagesize[2];
 uint8_t* disk_ram_a = nullptr;
@@ -248,32 +188,12 @@ uint8_t* disk_ram_b = nullptr;
 
 std::vector<String> romFiles;
 String selectedRom = "";
-uint8_t* slot_mem[4] = { nullptr, nullptr, nullptr, nullptr };
-uint8_t* slot3_page[8] = { nullptr };
-
 static void printHeap(const char* tag) {
   Serial.printf("HEAP[%-11s] free=%6u largest=%6u\n", tag,
                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL),
                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL));
 }
 bool isRomListLoaded = false;
-extern "C" { uint8_t* msx1_rd_map[8]; uint8_t* msx1_wr_map[8]; uint8_t* op_map[8]; }
-static int diskPrim = 0;
-static bool slot3Expanded = false;
-static uint8_t ssr3 = 0;
-static bool diskVisible = false;
-static bool fmpacVisible = false;
-static bool sccReadable = false;
-uint8_t dummy_page[8192];
-
-volatile uint8_t psg_regs[16];
-uint8_t old_psg_regs[16] = { 0xFF };
-uint8_t psg_address = 0;
-int8_t scc_waveform[5][32] = { 0 };
-uint16_t scc_f[] = { 0, 0, 0, 0, 0, 0 };
-uint8_t scc_v[] = { 0, 0, 0, 0, 0, 0 };
-uint8_t scc_enable;
-bool psg2scc = false;
 static const int BUFFER_SIZE = 256 * SOUND_RATE / 16384;
 const uint8_t SCC_VOL_TABLE[16] = {
   0, 2, 4, 7, 10, 15, 21, 26, 33, 39, 47, 54, 62, 68, 73, 75
@@ -299,21 +219,7 @@ uint8_t Metallic_Lead[32] = {
   0x80, 0x90, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0, 0xFF, 0xE0, 0xC0, 0xA0, 0x80, 0x60, 0x40, 0x20
 };
 
-volatile uint8_t msx_key_matrix[12];
-static bool key_map_inited = false;
-uint8_t joy_bits;
-volatile uint8_t joy_bits1;
-volatile uint8_t joy_bits2;
-uint8_t selected_row = 0;
-uint8_t ppi_c = 0;
-uint8_t slot_reg = 0;
-
-struct tms9918a* vdp;
 volatile bool frameReady = false;
-#if TMS_VBLANK_192
-static volatile uint8_t rasterState = 0;
-#endif
-bool displayEnabled = true;
 static const fabgl::RGB888 msx_palette[16] = {
   { 0x00, 0x00, 0x00 },
   { 0x00, 0x00, 0x00 },
@@ -332,11 +238,14 @@ static const fabgl::RGB888 msx_palette[16] = {
   { 0xAA, 0xAA, 0xAA },
   { 0xFF, 0xFF, 0xFF }
 };
+static const uint8_t* msxColours() {
+  static uint8_t c[16];
+  for (int i = 0; i < 16; i++) c[i] = 0xC0 | ((msx_palette[i].B >> 6) << 4) | ((msx_palette[i].G >> 6) << 2) | (msx_palette[i].R >> 6);
+  return c;
+}
 
 static uint8_t* vpRow[200];
 static bool vpReady = false;
-enum class DisplayMode : uint8_t { UI, GAME };
-static volatile DisplayMode displayMode = DisplayMode::UI;
 
 static constexpr uint8_t UI_BLACK = 0xC0;
 static constexpr uint8_t UI_WHITE = 0xFF;
@@ -397,14 +306,6 @@ static void uiText(int x, int y, const char* s, uint8_t fg, uint8_t bg) {
   while (s && *s) {
     uiDrawChar(x, y, *s++, fg, bg);
     x += 8;
-  }
-}
-
-static void presentGameFrame() {
-  if (!vpReady || !vdp) return;
-  const uint8_t* src = vdp->visible_raster;
-  for (int y = 0; y < 192; y++) {
-    memcpy(vpRow[y + 1] + 32, src + y * 256, 256);
   }
 }
 
@@ -670,142 +571,7 @@ private:
 };
 AY38910Generator psgGen;
 
-static inline uint8_t* diskRomPage(int page) {
-  return &slot_mem[2][page * 0x2000];
-}
-
-void updateMemoryMap() {
-  for (int page = 0; page < 8; page++) {
-    int sh = (page >> 1) * 2;
-    int slot = (slot_reg >> sh) & 0x03;
-    uint8_t* rdp = nullptr;
-    uint8_t* wrp = nullptr;
-    switch (slot) {
-      case 0:
-        if (page < 4) rdp = &slot_mem[0][page * 0x2000];
-        break;
-      case 1:
-      case 2:
-        if (slot == diskPrim) { if (page == 2 || page == 3) rdp = diskRomPage(page); }
-        else if (page >= 2 && page <= 5) rdp = carts[slot].pages[page - 2];
-        break;
-      case 3: {
-        int sub = slot3Expanded ? (ssr3 >> sh) & 3 : 0;
-        if (sub == 0) rdp = wrp = slot3_page[page];
-        else if (sub == 1 && diskPrim == 3 && (page == 2 || page == 3)) rdp = diskRomPage(page);
-        break;
-      }
-    }
-    msx1_rd_map[page] = op_map[page] = rdp ? rdp : dummy_page;
-    msx1_wr_map[page] = wrp;
-  }
-  int p1 = (slot_reg >> 2) & 3, p2 = (slot_reg >> 4) & 3, p3 = (slot_reg >> 6) & 3;
-  int sub1 = (p1 == 3 && slot3Expanded) ? (ssr3 >> 2) & 3 : 0;
-#ifdef DISK_IF_MEMORY_MAPPED
-  diskVisible = diskPrim && ((diskPrim == p1 && p1 != 3) || (diskPrim == 3 && p1 == 3 && sub1 == 1));
-#else
-  diskVisible = false;
-#endif
-  fmpacVisible = fmpacSlot && p1 == fmpacSlot;
-  if (diskVisible || fmpacVisible) msx1_rd_map[3] = nullptr;
-  sccReadable = (p2 == 1 || p2 == 2) && p2 != diskPrim && carts[p2].sccActive;
-  if (sccReadable) msx1_rd_map[4] = nullptr;
-  if (slot3Expanded && p3 == 3) {
-    if (((ssr3 >> 6) & 3) == 0) slot3_page[7][0x1FFF] = (uint8_t)~ssr3;
-    else msx1_rd_map[7] = nullptr;
-  }
-}
-
-static void cartSetBank(int s, int page_idx, int v) {
-  Cart& c = carts[s];
-  c.banks[page_idx] = v;
-  c.pages[page_idx] = c.rom ? &c.rom[((uint32_t)v & c.mask8k) << 13] : nullptr;
-}
-
-static void initMegaROM(int s) {
-  Cart& c = carts[s];
-  c.sccActive = false;
-  switch (c.mapper) {
-    case MAPPER_ASCII8:
-      for (int i = 0; i < 4; i++) cartSetBank(s, i, 0);
-      break;
-    case MAPPER_ASCII16:
-      cartSetBank(s, 0, 0); cartSetBank(s, 1, 1); cartSetBank(s, 2, 0); cartSetBank(s, 3, 1);
-      break;
-    case MAPPER_RTYPE:
-      cartSetBank(s, 0, 46); cartSetBank(s, 1, 47); cartSetBank(s, 2, 0); cartSetBank(s, 3, 1);
-      break;
-    case MAPPER_SCC:
-      for (int i = 0; i < 4; i++) c.pages[i] = nullptr;
-      break;
-    case MAPPER_FMPAC:
-      fmpac.enable = fmpac.bank = fmpac.r1ffe = fmpac.r1fff = 0;
-      fmpac.sramOn = false;
-      cartSetBank(s, 0, 0); cartSetBank(s, 1, 1);
-      c.pages[2] = c.pages[3] = nullptr;
-      break;
-    default:
-      for (int i = 0; i < 4; i++) cartSetBank(s, i, i);
-      break;
-  }
-}
-
-static void cartInsert(int s, uint8_t* rom, uint32_t size, MapperType m) {
-  Cart& c = carts[s];
-  memset(&c, 0, sizeof(c));
-  c.rom = rom;
-  c.mapper = m;
-  uint32_t banks = size >> 13;
-  c.mask8k = banks ? banks - 1 : 0;
-  if (m == MAPPER_FMPAC) {
-    fmpacSlot = s;
-    uint32_t b16 = size >> 14;
-    fmpac.bankMask = (uint8_t)(b16 > 1 ? b16 - 1 : 0);
-  }
-  initMegaROM(s);
-}
-
-static void fmpacUpdatePages() {
-  Cart& c = carts[fmpacSlot];
-  if (fmpac.sramOn) { c.pages[0] = fmpac.sram; c.pages[1] = nullptr; }
-  else {
-    int b = (fmpac.bank & fmpac.bankMask) * 2;
-    cartSetBank(fmpacSlot, 0, b);
-    cartSetBank(fmpacSlot, 1, b + 1);
-  }
-  updateMemoryMap();
-}
-static void fmpacCheckSram() {
-  bool on = fmpac.sram && fmpac.r1ffe == 0x4D && fmpac.r1fff == 0x69;
-  if (on == fmpac.sramOn) return;
-  fmpac.sramOn = on;
-  if (on) { fmpac.sram[0x1FFE] = 0x4D; fmpac.sram[0x1FFF] = 0x69; }
-  fmpacUpdatePages();
-}
-void fmWrite(int port, uint8_t v);
-static void fmpacWrite(uint16_t a, uint8_t v) {
-  if (a < 0x4000 || a >= 0x8000) return;
-  uint16_t o = a & 0x3FFF;
-  switch (o) {
-    case 0x1FFE: case 0x1FFF:
-      if (!(fmpac.enable & 0x10)) {
-        if (o == 0x1FFE) fmpac.r1ffe = v; else fmpac.r1fff = v;
-        fmpacCheckSram();
-      }
-      return;
-    case 0x3FF4: case 0x3FF5: fmWrite(o & 1, v); return;
-    case 0x3FF6:
-      fmpac.enable = v & 0x11;
-      if (fmpac.enable & 0x10) { fmpac.r1ffe = fmpac.r1fff = 0; fmpacCheckSram(); }
-      return;
-    case 0x3FF7:
-      if ((v & 3) != fmpac.bank) { fmpac.bank = v & 3; fmpacUpdatePages(); }
-      return;
-    default:
-      if (fmpac.sramOn && o < 0x1FFE && fmpac.sram[o] != v) { fmpac.sram[o] = v; fmpacSramWrites++; }
-      return;
-  }
-}
+void IRAM_ATTR msxPsgWrite(uint8_t reg, uint8_t v) { psgGen.writeReg(reg, v); }
 
 void initDiskPSRAM() {
   disk_ram_a = (uint8_t*)ps_malloc(720 * 1024);
@@ -848,295 +614,8 @@ bool savePsramToSd(int drive) {
   return false;
 }
 
-void loadDiskROM() {
-  File file = SD.open(SD_ROOT "/disk.rom");
-  if (file) {
-    file.read(&slot_mem[2][0x4000], 16384);
-    file.close();
-  }
-}
-
-static uint8_t fdcMemRead(int r) { return wd2793Read(r); }
-static void fdcMemWrite(int r, uint8_t v) { wd2793Write(r, v); }
-
-static uint8_t sccRead(uint16_t a) {
-  uint8_t r = a & 0xFF;
-  return r < 0x80 ? (uint8_t)(scc_waveform[r >> 5][r & 0x1F] + 128) : 0xFF;
-}
-
-static int IRAM_ATTR readMemSpecial(int addr) {
-  if (diskVisible && addr >= 0x7FF8 && addr <= 0x7FFF) return fdcMemRead(addr & 7);
-  if (fmpacVisible && (addr == 0x7FF6 || addr == 0x7FF7)) return addr == 0x7FF6 ? fmpac.enable : fmpac.bank;
-  if (sccReadable && addr >= 0x9800 && addr <= 0x9FFF) {
-    const Cart& c = carts[(slot_reg >> 4) & 3];
-    if (c.mapper != MAPPER_KONAMI || addr <= 0x98FF) return sccRead(addr);
-  }
-  if (addr == 0xFFFF && slot3Expanded && (slot_reg >> 6) == 3) return (uint8_t)~ssr3;
-  return op_map[addr >> 13][addr & 0x1FFF];
-}
-
-inline int IRAM_ATTR readByte(void* self, int addr) {
-  const uint8_t* p = msx1_rd_map[addr >> 13];
-  if (__builtin_expect(p != nullptr, 1)) return p[addr & 0x1FFF];
-  return readMemSpecial(addr);
-}
-
-static void sccWrite(uint16_t a, uint8_t val) {
-  if (a < 0x9880) {
-    int ch_idx = (a - 0x9800) >> 5;
-    scc_waveform[ch_idx][a & 0x1F] = (int8_t)((int)val - 128);
-  } else if (a < 0x98E0) {
-    int reg = a & 0x0F;
-    if (reg < 0x0A) {
-      int ch_idx = reg >> 1;
-      if (reg & 1) scc_f[ch_idx] = (scc_f[ch_idx] & 0x00FF) | ((val & 0x0F) << 8);
-      else scc_f[ch_idx] = (scc_f[ch_idx] & 0x0F00) | (val & 0xFF);
-    } else if (reg < 0x0F) {
-      scc_v[reg - 0x0A] = val & 0x0F;
-    } else {
-      scc_enable = val & 0x1F;
-    }
-  }
-}
-
-static void cartWrite(int s, uint16_t a, uint8_t val) {
-  Cart& c = carts[s];
-  if ((uint16_t)(a - 0x4000) >= 0x8000) return;
-  switch (c.mapper) {
-    case MAPPER_KONAMI:
-      if (c.sccActive && a >= 0x9800 && a <= 0x98FF) { sccWrite(a, val); return; }
-      if (a >= 0x9000 && a <= 0x97FF) c.sccActive = ((val & 0x3F) == 0x3F);
-      cartSetBank(s, (a - 0x4000) >> 13, val);
-      break;
-    case MAPPER_SCC:
-      if (a >= 0x9800 && a <= 0x9FFF) { if (c.sccActive) sccWrite(0x9800 | (a & 0xFF), val); return; }
-      if (a >= 0x9000 && a <= 0x97FF) c.sccActive = ((val & 0x3F) == 0x3F);
-      else return;
-      break;
-    case MAPPER_ASCII8:
-      if (a >= 0x6000 && a <= 0x7FFF) cartSetBank(s, (a >> 11) & 3, val);
-      else return;
-      break;
-    case MAPPER_ASCII16:
-      if (a >= 0x6000 && a <= 0x67FF) { cartSetBank(s, 0, val << 1); cartSetBank(s, 1, (val << 1) + 1); }
-      else if (a >= 0x7000 && a <= 0x77FF) { cartSetBank(s, 2, val << 1); cartSetBank(s, 3, (val << 1) + 1); }
-      else return;
-      break;
-    case MAPPER_RTYPE:
-      if (a >= 0x7000 && a <= 0x7FFF) { uint8_t b = (val % 24) * 2; cartSetBank(s, 2, b); cartSetBank(s, 3, b + 1); }
-      else return;
-      break;
-    case MAPPER_FMPAC:
-      fmpacWrite(a, val);
-      return;
-    default:
-      return;
-  }
-  updateMemoryMap();
-}
-
-inline void IRAM_ATTR writeByte(void* self, int addr, int val) {
-  uint16_t a = (uint16_t)addr;
-  uint8_t* ptr = msx1_wr_map[a >> 13];
-  int slot = (slot_reg >> ((a >> 13) & 0x06)) & 0x03;
-
-  if (slot == 3) {
-    if (a == 0xFFFF && slot3Expanded) {
-      ssr3 = (uint8_t)val;
-      updateMemoryMap();
-      return;
-    }
-    if (ptr) ptr[a & 0x1FFF] = (uint8_t)val;
-    else if (diskPrim == 3 && diskVisible && a >= 0x7FF8 && a <= 0x7FFF) fdcMemWrite(a & 7, (uint8_t)val);
-    return;
-  }
-  if (slot == 1 || slot == 2) {
-    if (slot == diskPrim) {
-#ifdef DISK_IF_MEMORY_MAPPED
-      if (a >= 0x7FF8 && a <= 0x7FFF) fdcMemWrite(a & 7, (uint8_t)val);
-#endif
-      return;
-    }
-    cartWrite(slot, a, (uint8_t)val);
-  }
-}
-
-void writeWord(void* ctx, int addr, int val) {
-  writeByte(ctx, addr, val & 0xFF);
-  writeByte(ctx, addr + 1, val >> 8);
-}
-
-volatile int32_t mouse_x, mouse_y;
-volatile uint8_t mouse_buttons;
-static int mousePort = 0;
-static int mousePhase = 3;
-static int8_t mouseRelX, mouseRelY;
-static int32_t mouseLastX, mouseLastY;
-
-static uint32_t mouseStrobeMs;
-static bool mouseStrobed = false;
-
-static void mouseStrobe() {
-  mouseStrobeMs = millis();
-  mouseStrobed = true;
-  if (mousePhase == 3) {
-    int32_t x = mouse_x, y = mouse_y;
-    int dx = -(x - mouseLastX), dy = y - mouseLastY;
-    if (dx > 127) dx = 127; else if (dx < -127) dx = -127;
-    if (dy > 127) dy = 127; else if (dy < -127) dy = -127;
-    mouseRelX = (int8_t)dx; mouseRelY = (int8_t)dy;
-    mouseLastX -= dx;
-    mouseLastY += dy;
-  }
-  mousePhase = (mousePhase + 1) & 3;
-}
-
-static uint8_t mouseRead(uint8_t joy) {
-  uint8_t n;
-  switch (mousePhase) {
-    case 0:  n = (uint8_t)(mouseRelX >> 4); break;
-    case 1:  n = (uint8_t)mouseRelX; break;
-    case 2:  n = (uint8_t)(mouseRelY >> 4); break;
-    default: n = (uint8_t)mouseRelY; break;
-  }
-  if (!mouseStrobed || millis() - mouseStrobeMs > 70) n = 0x0F;
-  uint8_t b = mouse_buttons;
-  return (uint8_t)((joy & 0xC0) | ((b & 1) ? 0 : 0x10) | ((b & 2) ? 0 : 0x20) | (n & 0x0F));
-}
-
-inline int IRAM_ATTR readIO(void* context, int port) {
-  uint8_t p = (uint8_t)port;
-
-  if ((p & 0xFE) == 0x98) {
-    return (int)tms9918a_read(vdp, p & 0x01);
-  }
-  if (p == 0xA2) {
-    if (psg_address == 14) {
-      int port = (psg_regs[15] & 0x40) ? 1 : 0;
-      uint8_t joy = port ? joy_bits2 : joy_bits1;
-      if (mousePort == port + 1) return (int)mouseRead(joy);
-      return (int)joy;
-    }
-
-    if (psg_address == 15) {
-      return (int)psg_regs[15];
-    }
-
-    return (int)psg_regs[psg_address];
-  }
-  if (p == 0xA8) return slot_reg;
-  if (p == 0xA9) {
-    return (selected_row < 12) ? (int)msx_key_matrix[selected_row] : 0xFF;
-  }
-  if (p == 0xAA) return ppi_c;
-
-#ifndef DISK_IF_MEMORY_MAPPED
-  if ((p >= 0x7C && p <= 0x7F) || (p >= 0xD0 && p <= 0xD3)) {
-    p = (p >= 0xD0) ? (p - 0x54) : p;
-    if (p >= 0x7C) return wd2793Read(p - 0x7C);
-  }
-#endif
-
-  return 0xFF;
-}
-
-inline void IRAM_ATTR writeIO(void* context, int port, int val) {
-  uint8_t p = (uint8_t)port;
-  uint8_t v = (uint8_t)val;
-
-  if ((p & 0xFE) == 0x98) {
-    tms9918a_write(vdp, p & 0x01, v);
-    return;
-  }
-  if (p == 0xA0) {
-    psg_address = v & 0x0F;
-    return;
-  } else if (p == 0xA1) {
-    if (psg_address == 15 && mousePort && ((psg_regs[15] ^ v) & (mousePort == 1 ? 0x10 : 0x20))) mouseStrobe();
-    psg_regs[psg_address] = v;
-    psgGen.writeReg(psg_address, v);
-
-    if (psg2scc) {
-      int reg = psg_address;
-      switch (reg) {
-        case 0:
-        case 1:
-        case 2:
-        case 3:
-        case 4:
-        case 5:
-          {
-            int ch = reg / 2;
-            if (reg % 2 == 0) {
-              scc_f[ch] = (scc_f[ch] & 0x0F00) | v;
-              scc_f[ch + 3] = (scc_f[ch] >> 1) - 3;
-            } else {
-              scc_f[ch] = (scc_f[ch] & 0x00FF) | ((v & 0x0F) << 8);
-              scc_f[ch + 3] = (scc_f[ch] >> 1) - 3;
-            }
-          }
-          break;
-
-        case 8:
-        case 9:
-        case 10:
-          {
-            scc_v[reg - 8] = (v & 0x0F);
-            scc_v[reg - 8 + 3] = scc_v[reg - 8] >> 1;
-          }
-          break;
-
-        case 7:
-          {
-            scc_enable = (~v) & 0x07;
-          }
-          break;
-      }
-    }
-    return;
-  }
-  if (p == 0xA8) {
-    slot_reg = v;
-    updateMemoryMap();
-    return;
-  }
-  if (p == 0xAA) {
-    ppi_c = v;
-    selected_row = v & 0x0F;
-    return;
-  }
-  if (p == 0xAB) {
-    if (!(v & 0x80)) {
-      uint8_t bit = (uint8_t)(1 << ((v >> 1) & 7));
-      ppi_c = (v & 1) ? (ppi_c | bit) : (ppi_c & ~bit);
-      selected_row = ppi_c & 0x0F;
-    }
-    return;
-  }
-  if ((p == 0x7C || p == 0x7D) && fmpacSlot && (fmpac.enable & 1)) {
-    fmWrite(p & 1, v);
-    return;
-  }
-#ifndef DISK_IF_MEMORY_MAPPED
-  if ((p >= 0x7B && p <= 0x7F) || (p >= 0xD0 && p <= 0xD4)) {
-    p = (p >= 0xD0) ? (p - 0x54) : p;
-    switch (p) {
-      case 0x7C: case 0x7D: case 0x7E: case 0x7F:
-        wd2793Write(p - 0x7C, (uint8_t)val); return;
-      case 0x80:
-      case 0x7B:
-        if (val & 0x01) wd2793SelectDrive(0);
-        else if (val & 0x02) wd2793SelectDrive(1);
-        wd2793Write(4, (val & 0x10) ? 1 : 0);
-        break;
-      default: return;
-    }
-  }
-#endif
-}
-
 void clearStatus() {
-  uiFillRect(48, 192, 303, 199, UI_BLACK);
+  uiFillRect(48, 193, 303, 199, UI_BLACK);
 }
 
 static uint32_t statusClearAt;
@@ -1208,13 +687,13 @@ void syncGametoPSRAM(int idx) {
   memcpy(p, &tempState, sizeof(StateSaveData));
   p += sizeof(StateSaveData);
 
-  memcpy(p, vdp->framebuffer, VRAM_SIZE);
+  memcpy(p, tmsVram, VRAM_SIZE);
   p += VRAM_SIZE;
 
-  memcpy(p, vdp, VDP_SAVE_SIZE);
+  memcpy(p, &tms, VDP_SAVE_SIZE);
   p += VDP_SAVE_SIZE;
 
-  memcpy(p, (void*)psg_regs, 16);
+  memcpy(p, psg_regs, 16);
   p += 16;
   memcpy(p, &psg_address, 1);
   p += 1;
@@ -1272,30 +751,13 @@ void syncPSRAMtoGame(int idx) {
   cpu.halted = (state.IFF & 0x80) != 0;
   cpu.ei_delay = 0;
 
-  memcpy(vdp->framebuffer, p, VRAM_SIZE);
+  memcpy(tmsVram, p, VRAM_SIZE);
   p += VRAM_SIZE;
-
-  uint8_t* tmp_framebuffer = vdp->framebuffer;
-  uint8_t* tmp_active_raster = vdp->active_raster;
-  uint8_t* tmp_visible_raster = vdp->visible_raster;
-
-  memcpy(vdp, p, VDP_SAVE_SIZE);
+  memcpy(&tms, p, VDP_SAVE_SIZE);
   p += VDP_SAVE_SIZE;
+  tmsLoaded(msxColours());
 
-  vdp->framebuffer = tmp_framebuffer;
-  vdp->active_raster = tmp_active_raster;
-  vdp->visible_raster = tmp_visible_raster;
-#if TMS_VBLANK_192
-  tms9918a_vram_changed(vdp);
-#endif
-  for (int i = 0; i < 16; i++) {
-    vdp->colourmap[i] = 0xC0 |
-                        ((msx_palette[i].B >> 6) << 4) |
-                        ((msx_palette[i].G >> 6) << 2) |
-                         (msx_palette[i].R >> 6);
-  }
-
-  memcpy((void*)psg_regs, p, 16);
+  memcpy(psg_regs, p, 16);
   p += 16;
   memcpy(&psg_address, p, 1);
   p += 1;
@@ -1375,7 +837,6 @@ void clearKeyBuffer() {
 
 void clearCanvasDouble() {
   vpClearRows(0, 199);
-  displayMode = DisplayMode::GAME;
 }
 
 String showFileSelector(const char* title, const char* dirPath, const char* ext,
@@ -1391,8 +852,6 @@ String showFileSelector(const char* title, const char* dirPath, const char* ext,
   for (const String& e : extra) if (e == current) isExtra = true;
   int slash = current.lastIndexOf('/');
   if (!isExtra && slash >= 0) { sub = current.substring(0, slash); want = current.substring(slash + 1); }
-
-  displayMode = DisplayMode::UI;
 
   for (;;) {
     String path = String(dirPath) + (sub == "" ? "" : "/" + sub);
@@ -1605,7 +1064,7 @@ static bool menuValid = false;
 static void bootMenuInvalidate() { menuValid = false; }
 
 static void bootMenuDraw(int cursor, bool hasDiskRom, const char* msg, bool capture) {
-  static const int X0 = 16, X1 = 303, Y0 = MENU_Y0, DY = MENU_DY;
+  static const int X0 = 8, X1 = 311, Y0 = MENU_Y0, DY = MENU_DY;
   static const char* mouseName[3] = { "NONE", "PORT 1", "PORT 2" };
   if (!menuValid) {
     uiFillRect(0, 0, 319, 199, UI_BLUE);
@@ -1631,7 +1090,7 @@ static void bootMenuDraw(int cursor, bool hasDiskRom, const char* msg, bool capt
         break;
       case MENU_SD: { char m[26]; emuSdLabel(m, sizeof(m)); snprintf(line, sizeof(line), "SD       : %s", m); break; }
 #if EMU_SWITCH
-      case MENU_NEXT: { char m[26]; emuNextLabel(emuNext, "MSX", m, sizeof(m)); snprintf(line, sizeof(line), "Next     : %s", m); break; }
+      case MENU_NEXT: { char m[28]; emuNextLabel(emuNext, "MSX", m, sizeof(m)); snprintf(line, sizeof(line), "Next     : %s", m); break; }
 #endif
       case MENU_RUN: snprintf(line, sizeof(line), "Run"); break;
     }
@@ -1684,7 +1143,6 @@ static void bootMenu(bool hasDiskRom, bool hasFmPac) {
 #if EMU_SWITCH
   emuNext = emuNextInit("MSX");
 #endif
-  displayMode = DisplayMode::UI;
   clearKeyBuffer();
   bootMenuInvalidate();
   for (;;) {
@@ -1758,7 +1216,6 @@ static void bootMenu(bool hasDiskRom, bool hasFmPac) {
             return;
           }
         }
-        displayMode = DisplayMode::UI;
         clearKeyBuffer();
         redraw = true;
       }
@@ -1903,13 +1360,8 @@ void updateKeyboard() {
             flashStatus("SCC OFF", 1000);
           }
         } else {
-          if (vdp->limit_sprites == 0) {
-            vdp->limit_sprites = 1;
-            flashStatus("LIMIT SPRITES", 1000);
-          } else {
-            vdp->limit_sprites = 0;
-            flashStatus("NO LIMIT SPRITES", 1000);
-          }
+          tms.limit_sprites = !tms.limit_sprites;
+          flashStatus(tms.limit_sprites ? "LIMIT SPRITES" : "NO LIMIT SPRITES", 1000);
         }
       } else if (isBreak) f8_held = false;
     } else if (sc == 0x01) {
@@ -1974,6 +1426,7 @@ void updateKeyboard() {
             clearStatus();
             currentSaveMode = SaveMode::NONE;
           } else {
+            while (!cpuStopped) delay(1);
             flashStatus("PAUSED!", 0);
           }
         }
@@ -2182,7 +1635,9 @@ void IRAM_ATTR cpuTask(void* pvParameters) {
   bool noWait = false, prevNoWait = false;
 
   while (1) {
+    cpuStopped = false;
     if (isPaused) {
+      cpuStopped = true;
       vTaskDelay(10 / portTICK_PERIOD_MS);
       nextFrameTime = esp_timer_get_time();
       continue;
@@ -2192,29 +1647,8 @@ void IRAM_ATTR cpuTask(void* pvParameters) {
     prevNoWait = noWait;
     nextFrameTime += frameTimeUs;
 
-    for (int i = 0; i < 262; ++i) {
-#if TMS_VBLANK_192
-      if (i == 192) {
-        const bool snap = rasterState == 0;
-        tms9918a_vblank(vdp, snap);
-        if (snap) rasterState = 1;
-        frameReady = true;
-        if (tms9918a_irq_pending(vdp) && cpu.iff1) {
-          z80core_int(&cpu, 0xFF);
-        }
-      }
-#endif
-      fdcLines++;
-      z80core_run(&cpu, cpuCyclesPerLine);
-#if !TMS_VBLANK_192
-      if (i == 192) {
-        frameReady = true;
-      }
-#endif
-      if (tms9918a_irq_pending(vdp) && cpu.iff1) {
-        z80core_int(&cpu, 0xFF);
-      }
-    }
+    msx1RunFrame(&frameReady);
+
     now = esp_timer_get_time();
     waitTime = nextFrameTime - now;
     noWait = waitTime <= 0;
@@ -2246,7 +1680,6 @@ void setup() {
 #ifndef BOARD_HAS_PSRAM
   Serial.printf("PSRAM: %s\n", psramEnable() ? "enabled by the sketch" : "init FAILED");
 #endif
-  WiFi.mode(WIFI_OFF);
   setCpuFrequencyMhz(240);
   disableCore0WDT();
   disableCore1WDT();
@@ -2302,39 +1735,21 @@ void setup() {
     while (1) delay(1000);
   }
 
-  slot_mem[0] = (uint8_t*)heap_caps_malloc(0x8000, MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
-  if (slot_mem[0]) {
-    Serial.println("Slot 0 (Fast RAM) allocated in Internal SRAM.");
+  biosRom = (uint8_t*)heap_caps_malloc(0x8000, MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
+  if (biosRom) {
+    Serial.println("BIOS: internal SRAM");
   } else {
-    slot_mem[0] = (uint8_t*)ps_malloc(0x8000);
-    Serial.println("Slot 0 fell back to PSRAM (slower)!");
+    biosRom = (uint8_t*)ps_malloc(0x8000);
+    Serial.println("BIOS: PSRAM (slower)!");
   }
-  if (slot_mem[0]) {
-    memset(slot_mem[0], 0, 0x8000);
-  } else {
-    Serial.println("Slot 0 RAM Allocation Failed!");
+  diskRom = (uint8_t*)ps_malloc(0x4000);
+  if (!biosRom || !diskRom) {
+    Serial.println("BIOS / DISK.ROM memory allocation failed!");
     while (1)
       ;
   }
-
-  slot_mem[1] = (uint8_t*)ps_malloc(0x10000);
-  if (slot_mem[1]) {
-    memset(slot_mem[1], 0xFF, 0x10000);
-    Serial.println("Slot 1 allocated in PSRAM.");
-  } else {
-    Serial.println("Slot 1 RAM Allocation Failed!");
-    while (1)
-      ;
-  }
-  slot_mem[2] = (uint8_t*)ps_malloc(0x10000);
-  if (slot_mem[2]) {
-    memset(slot_mem[2], 0xFF, 0x10000);
-    Serial.println("Slot 2 allocated in PSRAM.");
-  } else {
-    Serial.println("Slot 2 RAM Allocation Failed!");
-    while (1)
-      ;
-  }
+  memset(biosRom, 0, 0x8000);
+  memset(diskRom, 0xFF, 0x4000);
   {
     int internalPages = 0;
     for (int i = 0; i < 8; i++) {
@@ -2353,22 +1768,8 @@ void setup() {
   }
   printHeap("after slots");
 
-  vdp = tms9918a_create();
-#if TMS_VBLANK_192
-  Serial.printf("VRAM snapshot: %s\n", vdp->rvram == vdp->framebuffer ? "none (drawing reads VRAM directly)" :
-                ((uintptr_t)vdp->rvram >= 0x3F800000 && (uintptr_t)vdp->rvram < 0x3FC00000) ? "PSRAM" : "internal");
-  printHeap("after VDP");
-#endif
-  tms9918a_reset(vdp);
-  vdp->active_raster = vdp->rasterbuffer0;
-  vdp->visible_raster = vdp->rasterbuffer1;
-
-  for (int i = 0; i < 16; i++) {
-    vdp->colourmap[i] = 0xC0 |
-                        ((msx_palette[i].B >> 6) << 4) |
-                        ((msx_palette[i].G >> 6) << 2) |
-                         (msx_palette[i].R >> 6);
-  }
+  tmsInit(vpRow + 1, msxColours());
+  tmsReset();
 
   soundGenerator.attach(&psgGen);
   psgGen.enable(true);
@@ -2396,7 +1797,6 @@ void setup() {
   SPI.begin(emuSd.sclk, emuSd.miso, emuSd.mosi, emuSd.cs);
   const bool sdOK = SD.begin(emuSd.cs, SPI);
   if (!sdOK) {
-    displayMode = DisplayMode::UI;
     uiFillRect(0, 0, 319, 199, UI_BLUE);
     emuSdFailPick(PS2Controller.keyboard(), [](int row, const char *s, bool sel) {
       const int y = 40 + row * 16;
@@ -2412,7 +1812,7 @@ void setup() {
     if (biosFile) {
       size_t size = biosFile.size();
       if (size > 0x8000) size = 0x8000;
-      biosFile.read(slot_mem[0], size);
+      biosFile.read(biosRom, size);
       biosFile.close();
       Serial.printf("Main BIOS loaded: %d bytes to Slot 0\n", size);
     } else {
@@ -2449,15 +1849,15 @@ void setup() {
     if (diskRomFile) {
       size_t size = diskRomFile.size();
       if (size > 0x4000) size = 0x4000;
-      diskRomFile.read(&slot_mem[2][0x4000], size);
+      diskRomFile.read(diskRom, size);
       diskRomFile.close();
       diskPrim = bootSlot[1] == "" ? 2 : bootSlot[0] == "" ? 1 : 3;
       slot3Expanded = (diskPrim == 3);
-      Serial.printf("DiskROM Magic: %02X %02X in slot %s\n", slot_mem[2][0x4000], slot_mem[2][0x4001],
+      Serial.printf("DiskROM Magic: %02X %02X in slot %s\n", diskRom[0], diskRom[1],
                     diskPrim == 3 ? "3-1 (slot 3 expanded)" : diskPrim == 2 ? "2" : "1");
 #ifdef DISK_IF_MEMORY_MAPPED
       {
-        const uint8_t* r = &slot_mem[2][0x4000];
+        const uint8_t* r = diskRom;
         int refs = 0;
         for (size_t i = 0; i + 1 < size; i++) {
           if (r[i + 1] == 0x7F && r[i] >= 0xF8) refs++;
@@ -2472,28 +1872,22 @@ void setup() {
     }
 
     wd2793Reset();
+#ifndef DISK_IF_MEMORY_MAPPED
+    fdcIoPorts = true;
+#endif
 #endif
     mousePort = bootMouse;
     mouseOn = bootMouse != 0;
   } else {
     Serial.println("SD open failed.");
   }
-  memset(dummy_page, 0xFF, 8192);
-
   for (int i = 0; i < 12; i++) {
     msx_key_matrix[i] = 0xFF;
   }
 
-  slot_reg = 0x00;
-  ssr3 = 0;
-  updateMemoryMap();
-
-  z80core_init(&cpu);
-  cpu.sp.w = 0xF380;
-  cpu.af.b.h = 0x00;
+  msx1Init();
 
   vpClearRows(0, 199);
-  displayMode = DisplayMode::GAME;
 
   xTaskCreatePinnedToCore(cpuTask, "cpuTask", 4096, NULL, 24, NULL, 0);
 
@@ -2525,21 +1919,6 @@ void loop() {
   }
   if (frameReady) {
     frameReady = false;
-    if (!isPaused) {
-#if TMS_VBLANK_192
-      if (rasterState == 1) {
-        rasterState = 2;
-        tms9918a_rasterize(vdp);
-        flip_buffer(vdp);
-        rasterState = 0;
-        if (displayMode == DisplayMode::GAME) presentGameFrame();
-      }
-#else
-      tms9918a_rasterize(vdp);
-      flip_buffer(vdp);
-      if (displayMode == DisplayMode::GAME) presentGameFrame();
-#endif
-    }
     updateAllSound();
     joyKeysApply(joyKeyState, mousePort != 0, msx_key_matrix);
     updateKeyboard();

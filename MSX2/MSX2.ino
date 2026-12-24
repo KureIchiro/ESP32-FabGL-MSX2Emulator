@@ -72,7 +72,6 @@
 #include "emu_settings.h"
 #include <vector>
 #include <algorithm>
-#include <WiFi.h>
 #include "soc/rtc_wdt.h"
 #include "esp_task_wdt.h"
 #ifndef BOARD_HAS_PSRAM
@@ -1175,7 +1174,6 @@ void setup() {
 #ifndef BOARD_HAS_PSRAM
   Serial.printf("PSRAM: %s\n", psramEnable() ? "enabled by the sketch" : "init FAILED");
 #endif
-  WiFi.mode(WIFI_OFF);
   setCpuFrequencyMhz(240);
   disableCore0WDT();
   disableCore1WDT();
@@ -1233,16 +1231,12 @@ void setup() {
   }
   scratchRow =(uint8_t *)heap_caps_malloc(MSX2_SCREEN_W, MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL | MALLOC_CAP_32BIT);
 
-  int internalSegs = 0;
-  for (int i = 0; i < MSX2_MAPPER_SEGMENTS; i++) {
-    bool internal = false;
-    uint8_t *p = (i < 4) ? allocFast(0x4000, &internal) : (uint8_t *)ps_malloc(0x4000);
-    if (!p) haltWithMessage("RAM ALLOCATION FAILED");
-    memset(p, 0, 0x4000);
-    if (internal) internalSegs++;
-    msx2SetRamSegment(i, p);
-  }
-  Serial.printf("RAM: %d KB mapper, %d segments in internal RAM\n", MSX2_MAPPER_SEGMENTS * 16, internalSegs);
+  const size_t ramSize = (size_t)MSX2_MAPPER_SEGMENTS * 0x4000;
+  uint8_t *ram = (uint8_t *)ps_malloc(ramSize);
+  if (!ram) haltWithMessage("RAM ALLOCATION FAILED");
+  memset(ram, 0, ramSize);
+  for (int i = 0; i < MSX2_MAPPER_SEGMENTS; i++) msx2SetRamSegment(i, ram + (size_t)(MSX2_MAPPER_SEGMENTS - 1 - i) * 0x4000);
+  Serial.printf("RAM: %d KB mapper in PSRAM (%p)\n", MSX2_MAPPER_SEGMENTS * 16, ram);
 
   uint8_t *vram = (uint8_t *)ps_malloc(VDP_VRAM_SIZE);
   if (!vram) haltWithMessage("VRAM ALLOCATION FAILED");

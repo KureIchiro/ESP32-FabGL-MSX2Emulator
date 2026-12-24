@@ -5,10 +5,9 @@
 #pragma GCC optimize("O3")
 #endif
 #include "v9958.h"
+#include "msx2.h"
+#include "z80core.h"
 #include <string.h>
-#ifdef _MSC_VER
-#include <intrin.h>
-#endif
 
 enum {
   MODE_G1 = 0x00, MODE_T1 = 0x01, MODE_MC = 0x02, MODE_G2 = 0x04, MODE_G3 = 0x08,
@@ -29,7 +28,28 @@ static MSX2_DRAM uint8_t g7Nat[256];
 static MSX2_DRAM uint8_t g7SprNat[16];
 
 alignas(4) static MSX2_DRAM uint8_t lb[1024];
-alignas(4) static MSX2_DRAM uint8_t lb2[512];
+
+#if defined(__GNUC__)
+typedef uint32_t __attribute__((may_alias)) u32a;
+typedef uint16_t __attribute__((may_alias)) u16a;
+#define VDP_NOINLINE __attribute__((noinline))
+#define VDP_INLINE   inline __attribute__((always_inline))
+#else
+typedef uint32_t u32a;
+typedef uint16_t u16a;
+#define VDP_NOINLINE __declspec(noinline)
+#define VDP_INLINE   __forceinline
+#endif
+#ifndef VDP_HOT
+#define VDP_HOT MSX2_FAST
+#endif
+
+extern "C" z80_t msx2_cpu;
+static bool cfgDirty = true;
+static uint32_t bmGen, bmMode = ~0u;
+static uint32_t sprWGen, sprWMode = ~0u;
+static MSX2_DRAM uint32_t nibW[256];
+static MSX2_DRAM uint16_t sprDbl[256];
 
 static inline int  curMode() { return ((S.reg[1] >> 4) & 1) | ((S.reg[1] >> 2) & 2) | ((S.reg[0] << 1) & 0x1C); }
 static inline bool planarMode(int m) { return m == MODE_G6 || m == MODE_G7; }
@@ -38,37 +58,125 @@ static inline uint32_t planar(uint32_t a) { return ((a >> 1) | ((a & 1) << 16)) 
 
 static MSX2_DRAM uint8_t shA[0x280];
 static MSX2_DRAM uint8_t shP[0x800];
-static uint32_t shA0 = 0x100000, shALen = 0, shP0 = 0x100000;
+static struct VdpHot {
+  int32_t  evAt;
+  uint32_t pl;
+  uint8_t *vr;
+  uint32_t a0, alen, p0;
+} H = { INT32_MAX, 0, 0, 0x100000, 0, 0x100000 };
 
+static MSX2_DRAM uint32_t sprLn[256];
+static MSX2_DRAM uint8_t  sprY[32];
+static int      sprH;
+static uint32_t sprEnd;
+static uint32_t sprVal;
+static uint8_t  sprTerm;
+static uint32_t sprYDirty = 0xFFFFFFFFu;
+
+static inline void shPokeA(uint32_t a, uint8_t v) {
+  uint32_t o = a - H.a0;
+  if (o < H.alen) {
+    shA[o] = v;
+    o -= H.alen - 0x80;
+    if (o < 0x80u && !(o & 3)) sprYDirty |= 0x80000000u >> (o >> 2);
+  }
+  o = a - H.p0;
+  if (o < 0x800u) shP[o] = v;
+}
 static inline void shPoke(uint32_t a, uint8_t v) {
-  if (a - shA0 < shALen) shA[a - shA0] = v;
-  if (a - shP0 < 0x800u) shP[a - shP0] = v;
+  if (H.pl & 2) a = ((a & 0xFFFF) << 1) | (a >> 16);
+  shPokeA(a, v);
+}
+static void shLoad(uint8_t *t, uint32_t base, uint32_t s, uint32_t e) {
+  if (!(H.pl & 2)) { memcpy(t + s, vram + base + s, e - s); return; }
+  for (; s < e; s++) t[s] = vram[planar(base + s)];
 }
 static void shSync(uint32_t lo, uint32_t hi) {
-  uint32_t a1 = shA0 + shALen;
-  if (lo < a1 && hi > shA0) {
-    uint32_t s = lo > shA0 ? lo : shA0, e = hi < a1 ? hi : a1;
-    memcpy(shA + (s - shA0), vram + s, e - s);
+  if (H.pl & 2) { uint32_t n = hi - lo; lo = (lo & 0xFFFF) << 1; hi = lo + n * 2; }
+  uint32_t a1 = H.a0 + H.alen;
+  if (lo < a1 && hi > H.a0) {
+    uint32_t e = hi < a1 ? hi : a1;
+    shLoad(shA, H.a0, lo > H.a0 ? lo - H.a0 : 0, e - H.a0);
+    if (e > a1 - 0x80) sprYDirty = 0xFFFFFFFFu;
   }
-  uint32_t p1 = shP0 + 0x800;
-  if (lo < p1 && hi > shP0) {
-    uint32_t s = lo > shP0 ? lo : shP0, e = hi < p1 ? hi : p1;
-    memcpy(shP + (s - shP0), vram + s, e - s);
+  uint32_t p1 = H.p0 + 0x800;
+  if (lo < p1 && hi > H.p0) shLoad(shP, H.p0, lo > H.p0 ? lo - H.p0 : 0, (hi < p1 ? hi : p1) - H.p0);
+}
+static void shSetup(uint32_t a0, uint32_t alen, uint32_t p0, uint32_t pl) {
+  if (pl != (H.pl >> 1)) { H.a0 = H.p0 = 0x100000; H.alen = 0; H.pl ^= 2; }
+  if (a0 != H.a0 || alen != H.alen) {
+    H.a0 = a0; H.alen = alen;
+    shLoad(shA, a0, 0, alen);
+    sprYDirty = 0xFFFFFFFFu;
+  }
+  if (p0 != H.p0) { H.p0 = p0; shLoad(shP, p0, 0, 0x800); }
+}
+static inline void shInvalidate() { H.a0 = H.p0 = 0x100000; H.alen = 0; sprH = 0; }
+
+#if defined(__GNUC__)
+static inline uint32_t sprClz(uint32_t v) { return (uint32_t)__builtin_clz(v); }
+#else
+#include <intrin.h>
+static inline uint32_t sprClz(uint32_t v) { unsigned long i; _BitScanReverse(&i, v); return 31 - i; }
+#endif
+
+static VDP_NOINLINE void sprYUpdate() {
+  uint32_t dirty = sprYDirty;
+  const uint8_t *ys = shA + H.alen - 0x80;
+  const int h = sprH;
+  sprYDirty = 0;
+  while (dirty) {
+    uint32_t i = sprClz(dirty), bit = 0x80000000u >> i;
+    dirty &= ~bit;
+    uint8_t n = ys[i * 4], o = sprY[i];
+    if (n == o) continue;
+    for (int k = 0; k < h; k++) sprLn[(uint8_t)(o + k)] &= ~bit;
+    for (int k = 0; k < h; k++) sprLn[(uint8_t)(n + k)] |= bit;
+    sprY[i] = n;
+    if (n == sprTerm) sprEnd |= bit; else sprEnd &= ~bit;
+  }
+  sprVal = sprEnd ? ~(0xFFFFFFFFu >> sprClz(sprEnd)) : 0xFFFFFFFFu;
+}
+static void sprSetup(bool mode2, bool pl) {
+  uint32_t a0 = (uint32_t)(S.reg[11] & 3) << 15;
+  if (mode2) a0 |= (uint32_t)(S.reg[5] & 0xF8) << 7; else a0 |= (uint32_t)S.reg[5] << 7;
+  shSetup(a0, mode2 ? 0x280 : 0x80, (uint32_t)(S.reg[6] & 0x3F) << 11, pl);
+  int h = ((S.reg[1] & 2) ? 16 : 8) << (S.reg[1] & 1);
+  uint8_t term = mode2 ? 216 : 208;
+  if (h != sprH || term != sprTerm) {
+    memset(sprLn, 0, sizeof(sprLn));
+    sprH = h; sprTerm = term; sprEnd = 0;
+    const uint8_t *ys = shA + H.alen - 0x80;
+    for (uint32_t i = 0; i < 32; i++) {
+      uint32_t bit = 0x80000000u >> i;
+      uint8_t y = ys[i * 4];
+      sprY[i] = y;
+      for (int k = 0; k < h; k++) sprLn[(uint8_t)(y + k)] |= bit;
+      if (y == term) sprEnd |= bit;
+    }
+    sprYDirty = 0;
+    sprVal = sprEnd ? ~(0xFFFFFFFFu >> sprClz(sprEnd)) : 0xFFFFFFFFu;
   }
 }
-static inline void shSetup(uint32_t a0, uint32_t alen, uint32_t p0) {
-  if (MSX2_LIKELY(a0 == shA0 && alen == shALen && p0 == shP0)) return;
-  shA0 = a0; shALen = alen; shP0 = p0;
-  memcpy(shA, vram + a0, alen);
-  memcpy(shP, vram + p0, 0x800);
-}
-static inline void shInvalidate() { shA0 = shP0 = 0x100000; shALen = 0; }
 
 #ifndef ARDUINO
 int vdpShadowMismatch() {
   int n = 0;
-  if (shALen) for (uint32_t i = 0; i < shALen; i++) n += shA[i] != vram[shA0 + i];
-  if (shP0 < 0x20000) for (uint32_t i = 0; i < 0x800; i++) n += shP[i] != vram[shP0 + i];
+  if (H.alen) for (uint32_t i = 0; i < H.alen; i++) n += shA[i] != vram[(H.pl & 2) ? planar(H.a0 + i) : H.a0 + i];
+  if (H.p0 < 0x20000) for (uint32_t i = 0; i < 0x800; i++) n += shP[i] != vram[(H.pl & 2) ? planar(H.p0 + i) : H.p0 + i];
+  if (H.alen && sprH) {
+    if (sprYDirty) sprYUpdate();
+    for (int y = 0; y < 256; y++) {
+      uint32_t w = 0;
+      bool end = false;
+      for (int i = 0; i < 32; i++) {
+        uint8_t sy = shA[H.alen - 0x80 + i * 4];
+        if (sy == sprTerm) end = true;
+        if (!end && ((y - sy) & 0xFF) < sprH) w |= 0x80000000u >> i;
+      }
+      n += (sprLn[y] & sprVal) != w;
+    }
+  }
   return n;
 }
 #endif
@@ -83,7 +191,8 @@ static inline uint8_t nat(int r2, int g2, int b2) {
 }
 static void updatePalNat(int i) {
   uint16_t p = S.palette[i];
-  palNat[i] = nat(((p >> 8) & 7) >> 1, ((p >> 4) & 7) >> 1, (p & 7) >> 1);
+  uint8_t n = nat(((p >> 8) & 7) >> 1, ((p >> 4) & 7) >> 1, (p & 7) >> 1);
+  if (palNat[i] != n) { palNat[i] = n; cfgDirty = true; }
 }
 
 static const uint16_t kDefaultPalette[16] = {
@@ -97,6 +206,7 @@ static const uint16_t kG7SpritePalette[16] = {
 
 void vdpInit(uint8_t *vramBuf, uint8_t **rows, uint8_t sync) {
   vram = vramBuf;
+  H.vr = vramBuf;
   outRows = rows;
   syncBits = sync;
   for (int i = 0; i < 256; i++) {
@@ -106,6 +216,14 @@ void vdpInit(uint8_t *vramBuf, uint8_t **rows, uint8_t sync) {
   for (int i = 0; i < 16; i++) {
     uint16_t p = kG7SpritePalette[i];
     g7SprNat[i] = nat(((p >> 4) & 7) >> 1, ((p >> 8) & 7) >> 1, (p & 7) >> 1);
+  }
+  for (uint32_t i = 0; i < 256; i++) {
+    uint32_t w = 0;
+    for (int k = 0; k < 8; k++) if (i & (0x80u >> k)) w |= 0xFu << ((k ^ 1) * 4);
+    nibW[i] = w;
+    w = 0;
+    for (int k = 0; k < 8; k++) if (i & (1u << k)) w |= 3u << (k * 2);
+    sprDbl[i] = (uint16_t)w;
   }
   vdpReset();
 }
@@ -126,8 +244,54 @@ static VdpCmd C;
 
 static int pendLine = -1, pendRow;
 static const int kRenderCycle = MSX2_CYCLES_PER_LINE * 9 / 16;
+static const int kCmCreditPerLine = 1368 * MSX2_VDP_CMD_SPEED / 100;
+
+static int     lcCpl = MSX2_CYCLES_PER_LINE;
+static int32_t lcRender = MSX2_CYCLES_PER_LINE - kRenderCycle;
+static int32_t lcHr = MSX2_CYCLES_PER_LINE / 4;
 static void vdpSyncSlow();
-static inline void vdpSync() { if (pendLine >= 0 || C.blk) vdpSyncSlow(); }
+static inline void vdpSync() { if (MSX2_UNLIKELY(msx2_cpu.icount <= H.evAt)) vdpSyncSlow(); }
+
+static inline int32_t icAt(int cyc) {
+  if (MSX2_LIKELY(lcCpl == MSX2_CYCLES_PER_LINE)) return MSX2_CYCLES_PER_LINE - cyc;
+  return lcCpl - (cyc * lcCpl + MSX2_CYCLES_PER_LINE - 1) / MSX2_CYCLES_PER_LINE;
+}
+void vdpSetLineCycles(int cpl) {
+  lcCpl = cpl;
+  lcRender = icAt(kRenderCycle);
+  lcHr = icAt(MSX2_CYCLES_PER_LINE * 3 / 4);
+  H.evAt = INT32_MAX;
+}
+static inline int lineCycleNow() {
+  int c = lcCpl - msx2_cpu.icount;
+  if (c < 0) c = 0;
+  if (MSX2_UNLIKELY(lcCpl != MSX2_CYCLES_PER_LINE)) c = c * MSX2_CYCLES_PER_LINE / lcCpl;
+  return c > MSX2_CYCLES_PER_LINE ? MSX2_CYCLES_PER_LINE : c;
+}
+static VDP_NOINLINE int32_t VDP_HOT evCommand(int32_t at) {
+  if (!kCmCreditPerLine) return at;
+  const int c = C.syncCyc + (C.rowCost - C.credit + kCmCreditPerLine - 1) / (kCmCreditPerLine ? kCmCreditPerLine : 1);
+  if (c > MSX2_CYCLES_PER_LINE) return at;
+  const int32_t k = icAt(c);
+  return k > at ? k : at;
+}
+static VDP_INLINE void evUpdate() {
+  int32_t at = pendLine >= 0 ? lcRender : INT32_MIN;
+  if (MSX2_UNLIKELY(C.blk)) at = evCommand(at);
+  H.evAt = at;
+}
+
+static bool mdV9938;
+static void modeFlags() { int m = curMode(); H.pl = (H.pl & 2) | (planarMode(m) ? 1 : 0); mdV9938 = v9938Mode(m); }
+
+void vdpInvalidate() {
+  shInvalidate();
+  cfgDirty = true;
+  bmMode = ~0u;
+  sprWMode = ~0u;
+  modeFlags();
+  H.evAt = INT32_MAX;
+}
 
 void vdpReset() {
   memset(&S, 0, sizeof(S));
@@ -139,6 +303,7 @@ void vdpReset() {
   S.blinkCounter = 1;
   vrFlag = false;
   adjY = 0;
+  vdpInvalidate();
 }
 
 void vdpSetV9938(bool v9938) { is9938 = v9938; }
@@ -663,20 +828,14 @@ static int cmTiming(int op) {
   int r = op == 0x6 ? 0 : op == 0x7 ? 1 : op == 0x8 ? 2 : op == 0x9 ? 3 : op == 0xC ? 4 : op == 0xD ? 5 : 6;
   return t[r][k];
 }
-static const int kCmCreditPerLine = 1368 * MSX2_VDP_CMD_SPEED / 100;
 
 static void cmdMarkRows(int y0, int n, int diy) {
-  if (!shALen && shP0 >= 0x20000) return;
+  if (!H.alen && H.p0 >= 0x20000) return;
   for (int k = 0; k < n; k++) {
     uint32_t lo = (uint32_t)((y0 + k * diy) & cmYM) << 7;
     shSync(lo, lo + 128);
     if (cmPl) shSync(lo | 0x10000, (lo | 0x10000) + 128);
   }
-}
-
-static inline int lineCycleNow() {
-  int c = vdpLineCycle();
-  return c < 0 ? 0 : (c > MSX2_CYCLES_PER_LINE ? MSX2_CYCLES_PER_LINE : c);
 }
 
 static void cmdBusy(int units, int rows) {
@@ -853,13 +1012,16 @@ static uint8_t cmdReadData() {
 #ifndef ARDUINO
 void (*vdpRegHook)(int r, uint8_t v);
 #endif
+static const uint32_t kPicRegs = 0x0E043DFFu;
 static void writeReg(int r, uint8_t v) {
   if (r >= 47) return;
   if (is9938 && r >= 25 && r <= 27) return;
 #ifndef ARDUINO
   if (vdpRegHook) vdpRegHook(r, v);
 #endif
+  if (r < 32 && ((kPicRegs >> r) & 1) && S.reg[r] != v) cfgDirty = true;
   S.reg[r] = v;
+  if (r < 2) modeFlags();
   switch (r) {
     case 0: if (!(v & 0x10)) S.status[1] &= ~0x01; break;
     case 14: S.vramAddr = ((uint32_t)(v & 7) << 14) | (S.vramAddr & 0x3FFF); break;
@@ -880,6 +1042,7 @@ static void writeReg(int r, uint8_t v) {
       uint32_t d = msx2ProfClock() - t0;
       P.cmdCycles[v >> 4] += d;
       P.cmdCount[v >> 4]++;
+      evUpdate();
       if (d > P.cmdMax) {
         P.cmdMax = d;
         P.cmdMaxCmd = v;
@@ -890,119 +1053,144 @@ static void writeReg(int r, uint8_t v) {
     }
 #else
     case 44: cmdWriteData(v); break;
-    case 46: cmdStart(v); break;
+    case 46: cmdStart(v); evUpdate(); break;
 #endif
     default: break;
   }
 }
 
-static inline void incAddr() {
-  uint32_t low = (S.vramAddr + 1) & 0x3FFF;
-  uint32_t hi  = S.vramAddr & 0x1C000;
-  if (low == 0 && v9938Mode(curMode())) {
+static VDP_NOINLINE void incAddrWrap() {
+  uint32_t hi = S.vramAddr & 0x1C000;
+  if (mdV9938) {
     S.reg[14] = (S.reg[14] + 1) & 7;
     hi = (uint32_t)S.reg[14] << 14;
   }
-  S.vramAddr = hi | low;
+  S.vramAddr = hi;
 }
-static inline uint32_t cpuVramAddr() {
-  return planarMode(curMode()) ? planar(S.vramAddr) : S.vramAddr;
+static inline void incAddr() {
+  uint32_t a = S.vramAddr + 1;
+  if (MSX2_LIKELY((a & 0x3FFF) != 0)) S.vramAddr = a; else incAddrWrap();
+}
+static inline uint32_t cpuVramAddr() { return (H.pl & 1) ? planar(S.vramAddr) : S.vramAddr; }
+static VDP_NOINLINE void VDP_HOT vramPutPl(uint32_t a, uint8_t v) {
+  if (H.pl & 1) a = planar(a);
+  vram[a] = v;
+  shPoke(a, v);
 }
 
-uint8_t vdpReadPort(int port) {
-  vdpSync();
-  switch (port & 3) {
-    case 0: {
+static VDP_INLINE void vramWrite(uint8_t v) {
 #if MSX2_PROFILE
-      P.vramReads++;
+  P.vramWrites++;
 #endif
-      uint8_t v = S.readAhead;
-      S.readAhead = vram[cpuVramAddr()];
-      incAddr();
-      S.latchFull = false;
+  vdpSync();
+  const uint32_t a = S.vramAddr;
+  if (MSX2_LIKELY(!H.pl)) { H.vr[a] = v; shPokeA(a, v); }
+  else vramPutPl(a, v);
+  S.readAhead = v;
+  S.latchFull = false;
+  incAddr();
+}
+static VDP_INLINE uint8_t vramRead() {
+#if MSX2_PROFILE
+  P.vramReads++;
+#endif
+  vdpSync();
+  uint8_t v = S.readAhead;
+  S.readAhead = vram[cpuVramAddr()];
+  S.latchFull = false;
+  incAddr();
+  return v;
+}
+
+static uint8_t VDP_HOT statusRead() {
+  vdpSync();
+  S.latchFull = false;
+  switch (S.reg[15] & 15) {
+    case 0: {
+      uint8_t v = S.status[0];
+      S.status[0] &= 0x1F;
       return v;
     }
     case 1: {
-      S.latchFull = false;
-      switch (S.reg[15] & 15) {
-        case 0: {
-          uint8_t v = S.status[0];
-          S.status[0] &= 0x1F;
-          return v;
-        }
-        case 1: {
-          uint8_t v = (S.status[1] & 0x01) | (is9938 ? 0x00 : 0x04);
-          S.status[1] &= ~0x01;
-          if (!(S.reg[0] & 0x10) && fhMatch) v |= 0x01;
-          return v;
-        }
-        case 2: {
-          uint8_t v = 0x0C | (S.status[2] & 0x10);
-          if (C.active) v |= 0x81;
-          else if (C.blk) v |= 0x01;
-          if (vrFlag) v |= 0x40;
-          if (vdpLineCycle() * 4 >= MSX2_CYCLES_PER_LINE * 3) v |= 0x20;
-          return v;
-        }
-        case 3: case 5: return 0;
-        case 4: return 0xFE;
-        case 6: return 0xFC;
-#if MSX2_PROFILE
-        case 7:
-          if (C.active) {
-            uint32_t t0 = msx2ProfClock();
-            uint8_t v = cmdReadData();
-            P.cmdCycles[C.op] += msx2ProfClock() - t0;
-            return v;
-          }
-          return cmdReadData();
-#else
-        case 7: return cmdReadData();
-#endif
-        case 8: return S.status[8];
-        case 9: return S.status[9] | 0xFE;
-        default: return 0xFF;
-      }
+      uint8_t v = (S.status[1] & 0x01) | (is9938 ? 0x00 : 0x04);
+      S.status[1] &= ~0x01;
+      if (!(S.reg[0] & 0x10) && fhMatch) v |= 0x01;
+      return v;
     }
-    default:
-      return 0xFF;
+    case 2: {
+      uint8_t v = 0x0C | (S.status[2] & 0x10);
+      if (C.active) v |= 0x81;
+      else if (C.blk) v |= 0x01;
+      if (vrFlag) v |= 0x40;
+      if (msx2_cpu.icount <= lcHr) v |= 0x20;
+      return v;
+    }
+    case 3: case 5: return 0;
+    case 4: return 0xFE;
+    case 6: return 0xFC;
+#if MSX2_PROFILE
+    case 7:
+      if (C.active) {
+        uint32_t t0 = msx2ProfClock();
+        uint8_t v = cmdReadData();
+        P.cmdCycles[C.op] += msx2ProfClock() - t0;
+        return v;
+      }
+      return cmdReadData();
+#else
+    case 7: return cmdReadData();
+#endif
+    case 8: return S.status[8];
+    case 9: return S.status[9] | 0xFE;
+    default: return 0xFF;
   }
+}
+
+uint8_t vdpReadPort(int port) {
+  switch (port & 3) {
+    case 0:  return vramRead();
+    case 1:  return statusRead();
+    default: vdpSync(); return 0xFF;
+  }
+}
+
+static VDP_INLINE void regWrite(int r, uint8_t v) {
+#ifndef ARDUINO
+  if (vdpRegHook) { writeReg(r, v); return; }
+#endif
+  if ((unsigned)(r - 32) < 12u && !(C.active | C.blk)) S.reg[r] = v;
+  else writeReg(r, v);
+}
+static VDP_INLINE void ctrlWrite(uint8_t v) {
+  if (!S.latchFull) {
+    S.latch = v;
+    S.latchFull = true;
+    return;
+  }
+  S.latchFull = false;
+  if (v & 0x80) {
+    vdpSync();
+    regWrite(v & 0x3F, S.latch);
+  } else {
+    S.vramAddr = ((uint32_t)(S.reg[14] & 7) << 14) | ((uint32_t)(v & 0x3F) << 8) | S.latch;
+    if (!(v & 0x40)) {
+      S.readAhead = vram[cpuVramAddr()];
+      incAddr();
+    }
+  }
+}
+
+static VDP_INLINE void indirectWrite(uint8_t v) {
+  vdpSync();
+  const int r = S.reg[17] & 0x3F;
+  if (MSX2_LIKELY(r != 17)) regWrite(r, v);
+  if (!(S.reg[17] & 0x80)) S.reg[17] = (uint8_t)((S.reg[17] & 0xC0) | ((r + 1) & 0x3F));
 }
 
 void vdpWritePort(int port, uint8_t v) {
   switch (port & 3) {
-    case 0:
-#if MSX2_PROFILE
-      P.vramWrites++;
-#endif
-      vdpSync();
-      {
-        uint32_t a = cpuVramAddr();
-        vram[a] = v;
-        shPoke(a, v);
-      }
-      S.readAhead = v;
-      incAddr();
-      S.latchFull = false;
-      return;
-    case 1:
-      if (!S.latchFull) {
-        S.latch = v;
-        S.latchFull = true;
-        return;
-      }
-      S.latchFull = false;
-      if (v & 0x80) {
-        vdpSync();
-        writeReg(v & 0x3F, S.latch);
-      } else {
-        S.vramAddr = ((uint32_t)(S.reg[14] & 7) << 14) | ((uint32_t)(v & 0x3F) << 8) | S.latch;
-        if (!(v & 0x40)) {
-          S.readAhead = vram[cpuVramAddr()];
-          incAddr();
-        }
-      }
-      return;
+    case 0: vramWrite(v); return;
+    case 1: ctrlWrite(v); return;
     case 2: {
       if (!S.palLatchFull) {
         S.palLatch = v;
@@ -1017,32 +1205,37 @@ void vdpWritePort(int port, uint8_t v) {
       S.reg[16] = (i + 1) & 15;
       return;
     }
-    case 3: {
-      vdpSync();
-      int r = S.reg[17] & 0x3F;
-      if (r != 17) writeReg(r, v);
-      if (!(S.reg[17] & 0x80)) S.reg[17] = (S.reg[17] & 0xC0) | ((r + 1) & 0x3F);
-      return;
-    }
+    case 3: indirectWrite(v); return;
   }
 }
 
-#if defined(__GNUC__)
-typedef uint32_t __attribute__((may_alias)) u32a;
-typedef uint16_t __attribute__((may_alias)) u16a;
-#define VDP_NOINLINE __attribute__((noinline))
+#if MSX2_PROFILE
+struct ProfVio { uint32_t t0 = msx2ProfClock(); ~ProfVio() { P.vioCycles += msx2ProfClock() - t0; } };
+#define PROF_VIO() ProfVio profVio_
 #else
-typedef uint32_t u32a;
-typedef uint16_t u16a;
-#define VDP_NOINLINE __declspec(noinline)
+#define PROF_VIO() ((void)0)
 #endif
-#ifndef VDP_HOT
-#define VDP_HOT MSX2_FAST
-#endif
+static VDP_INLINE void irqDrop() { if (MSX2_UNLIKELY(msx2_cpu.irq) && !vdpIrq()) msx2_cpu.irq = 0; }
+extern "C" {
+void VDP_HOT OutZ80(uint16_t port, uint8_t v) {
+  const uint32_t p = (uint8_t)port;
+  if (MSX2_LIKELY(p == 0x98)) { PROF_VIO(); vramWrite(v); return; }
+  if (p == 0x99) { PROF_VIO(); ctrlWrite(v); irqDrop(); return; }
+  if (p == 0x9B) { PROF_VIO(); indirectWrite(v); irqDrop(); return; }
+  if (p == 0x9A) { PROF_VIO(); vdpWritePort(2, v); return; }
+  msx2Out((uint8_t)p, v);
+}
+uint8_t VDP_HOT InZ80(uint16_t port) {
+  const uint32_t p = (uint8_t)port;
+  if (p == 0x99) { PROF_VIO(); const uint8_t v = statusRead(); irqDrop(); return v; }
+  if (p == 0x98) { PROF_VIO(); return vramRead(); }
+  if ((p & 0xFE) == 0x9A) { PROF_VIO(); vdpSync(); return 0xFF; }
+  return msx2In((uint8_t)p);
+}
+}
 
 alignas(4) static MSX2_DRAM uint8_t lbOut[MSX2_SCREEN_W];
 static inline u32a *yjkBuf() { return (u32a *)lb; }
-static inline u16a *sprPix() { return (u16a *)lb2; }
 struct LineTabs {
   uint32_t nib[16][2];
   uint32_t plW[16];
@@ -1062,15 +1255,12 @@ static MSX2_DRAM LineTabs LT = {
 static MSX2_DRAM uint32_t plKey[4];
 static uint32_t plGen = 1;
 alignas(4) static MSX2_DRAM uint32_t bmT[256];
-static uint32_t bmGen, bmMode;
+static uint8_t  bmPl[16];
 alignas(4) static MSX2_DRAM uint16_t g6T[256];
 static uint32_t g6Gen;
 alignas(4) static MSX2_DRAM uint16_t g7T[256];
 static int g7Sync = -1;
 static MSX2_DRAM uint32_t sprW[16];
-static uint32_t sprWGen, sprWMode = ~0u;
-
-static inline uint8_t vr(uint32_t a, bool pl) { return vram[pl ? planar(a & 0x1FFFF) : (a & 0x1FFFF)]; }
 
 static inline void plUpdate() {
   uint32_t k[4];
@@ -1083,6 +1273,355 @@ static inline void plUpdate() {
   const uint8_t *pl = (const uint8_t *)plKey;
   for (int i = 0; i < 16; i++) LT.plW[i] = pl[i] * 0x01010101u;
   plGen++;
+}
+
+enum { K_OFF, K_OTHER, K_BITMAP, K_PATTERN };
+static struct LineCfg {
+  uint8_t  kind, m;
+  uint8_t  bd;
+  uint8_t  spr;
+  uint8_t  odd;
+  uint8_t  edge;
+  uint8_t  msk;
+  int8_t   dx;
+  uint32_t bd4;
+  uint8_t  spf;
+  int      ox;
+  int      xl, xr;
+  int      sft;
+  const uint8_t *pa, *pb;
+  const uint8_t *nm, *pt, *ct;
+  uint32_t ptm, ctm;
+  int      col;
+  uint8_t  pmode;
+} L;
+
+enum { SF_MODE2 = 1, SF_BIG = 2, SF_MAG = 4, SF_TP = 8 };
+
+static MSX2_DRAM uint32_t pk[44];
+static MSX2_DRAM uint32_t sprOcc[11], sprGrp[11];
+
+static uint8_t borderColor(int m) {
+  if (m == MODE_G7) return g7Nat[S.reg[7]];
+  if (m == MODE_G5) return palNat[S.reg[7] & 3];
+  return palNat[S.reg[7] & 15];
+}
+
+static void bmBuild(uint32_t g5) {
+  const uint8_t *pl = (const uint8_t *)plKey;
+  uint32_t hi[16], lo[16];
+  for (int i = 0; i < 16; i++) {
+    if (!g5) { hi[i] = LT.plW[i] & 0xFFFF0000u; lo[i] = LT.plW[i] & 0x0000FFFFu; }
+    else { uint32_t a = pl[i >> 2], b = pl[i & 3]; hi[i] = (a << 16) | (b << 24); lo[i] = a | (b << 8); }
+  }
+  int n = 16;
+  if (!g5 && bmMode == 0) { n = 0; for (int i = 0; i < 16; i++) n += bmPl[i] != pl[i]; }
+  if (n > 6) {
+    uint32_t *t = bmT;
+    for (int h = 0; h < 16; h++, t += 16) {
+      const uint32_t H = hi[h];
+      for (int l = 0; l < 16; l++) t[l] = H | lo[l];
+    }
+  } else {
+    for (int i = 0; i < 16; i++) {
+      if (bmPl[i] == pl[i]) continue;
+      uint32_t *t = bmT + i * 16;
+      const uint32_t H = hi[i], W = lo[i];
+      for (int l = 0; l < 16; l++) t[l] = H | lo[l];
+      t = bmT + i;
+      for (int h = 0; h < 16; h++, t += 16) *t = hi[h] | W;
+    }
+  }
+  for (int i = 0; i < 16; i++) bmPl[i] = pl[i];
+  bmGen = plGen; bmMode = g5;
+}
+
+static VDP_NOINLINE void lineSetup() {
+  cfgDirty = false;
+  const int m = curMode();
+  L.m = (uint8_t)m;
+  L.bd = borderColor(m);
+  L.bd4 = L.bd * 0x01010101u;
+  L.dx = 0;
+  if (!(S.reg[1] & 0x40)) { L.kind = K_OFF; return; }
+  plUpdate();
+  const int hs = ((S.reg[26] & 0x3F) << 3) - (S.reg[27] & 7);
+  const int dx = adjustOffset(S.reg[18] & 0x0F);
+  const int T = hs - dx;
+  L.dx = (int8_t)dx;
+  L.msk = (S.reg[25] & 0x02) != 0;
+  L.xl = dx + (L.msk ? 8 : 0);
+  if (L.xl < 0) L.xl = 0;
+  L.xr = dx < 0 ? 255 + dx : 255;
+  L.edge = L.xl != 0 || L.xr != 255;
+  const bool mode2 = m != MODE_G1 && m != MODE_G2 && m != MODE_MC;
+  L.spf = (uint8_t)((mode2 ? SF_MODE2 : 0) | (S.reg[1] & 2) | ((S.reg[1] & 1) << 2) | (mode2 ? (S.reg[8] & 0x20) >> 2 : 0));
+  L.spr = m != MODE_T1 && m != MODE_T2 && !(S.reg[8] & 0x02);
+  if (L.spr) sprSetup(mode2, planarMode(m));
+
+  if (m == MODE_T1 || m == MODE_T2 || m == MODE_G6 || m == MODE_G7) { L.kind = K_OTHER; L.ox = 32; return; }
+  const uint32_t g5 = m == MODE_G5;
+  if (bmGen != plGen || bmMode != g5) bmBuild(g5);
+  if (m == MODE_G4 || g5) {
+    const uint32_t page = (uint32_t)(S.reg[2] & 0x60) << 10;
+    const bool sp2 = (S.reg[25] & 0x01) != 0;
+    L.kind = K_BITMAP;
+    L.pa = vram + (sp2 ? (page & ~0x8000u) : page);
+    L.pb = vram + (sp2 ? (page | 0x8000u) : page);
+    L.sft = (T >> 1) & 255;
+    L.odd = T & 1;
+    L.ox = dx + L.odd + 32;
+    return;
+  }
+  L.kind = K_PATTERN;
+  L.col = (T >> 3) & 31;
+  L.sft = (T & 7) >> 1;
+  L.odd = T & 1;
+  L.ox = dx + (T & 7) + 32;
+  L.nm = &vram[(uint32_t)(S.reg[2] & 0x7F) << 10];
+  const uint32_t cb = (uint32_t)(S.reg[10] & 7) << 14;
+  if (m == MODE_G1 || m == MODE_MC) {
+    L.pmode = m == MODE_G1 ? 0 : 3;
+    L.pt = &vram[(uint32_t)(S.reg[4] & 0x3F) << 11];
+    L.ct = &vram[cb | ((uint32_t)S.reg[3] << 6)];
+  } else if (m == MODE_G2 || m == MODE_G3) {
+    L.pt = &vram[(uint32_t)(S.reg[4] & 0x3C) << 11];
+    L.ct = &vram[cb | ((uint32_t)(S.reg[3] & 0x80) << 6)];
+    L.ptm = ((uint32_t)(S.reg[4] & 3) << 11) | 0x7FF;
+    L.ctm = ((uint32_t)(S.reg[3] & 0x7F) << 6) | 0x3F;
+    L.pmode = (L.ctm & 0x7F8) == 0x7F8 ? 1 : 2;
+  } else {
+    L.pmode = 4;
+  }
+}
+
+#if defined(__XTENSA__)
+static VDP_NOINLINE VDP_HOT void lutRun(u32a *d, const uint8_t *s, int n) {
+  const uint32_t *t = bmT;
+  uint32_t a, b, c, e;
+  asm volatile(
+    "loopgtz %[k], 1f\n\t"
+    "l8ui %[a], %[s], 0\n\t" "l8ui %[b], %[s], 1\n\t" "l8ui %[c], %[s], 2\n\t" "l8ui %[e], %[s], 3\n\t"
+    "addx4 %[a], %[a], %[t]\n\t" "addx4 %[b], %[b], %[t]\n\t" "addx4 %[c], %[c], %[t]\n\t" "addx4 %[e], %[e], %[t]\n\t"
+    "l32i %[a], %[a], 0\n\t" "l32i %[b], %[b], 0\n\t" "l32i %[c], %[c], 0\n\t" "l32i %[e], %[e], 0\n\t"
+    "s32i %[a], %[d], 0\n\t" "s32i %[b], %[d], 4\n\t" "s32i %[c], %[d], 8\n\t" "s32i %[e], %[d], 12\n\t"
+    "addi %[s], %[s], 4\n\t" "addi %[d], %[d], 16\n"
+    "1:"
+    : [a] "=&r"(a), [b] "=&r"(b), [c] "=&r"(c), [e] "=&r"(e), [s] "+&r"(s), [d] "+&r"(d)
+    : [k] "r"(n >> 2), [t] "r"(t) : "memory");
+  for (n &= 3; n > 0; n--) *d++ = t[*s++];
+}
+static VDP_NOINLINE VDP_HOT uint32_t lutOdd(u32a *d, const uint8_t *s, int n, uint32_t p) {
+  const uint32_t *t = bmT;
+  uint32_t a, b, c, e;
+  asm volatile(
+    "ssai 16\n\t"
+    "loopgtz %[k], 1f\n\t"
+    "l8ui %[a], %[s], 0\n\t" "l8ui %[b], %[s], 1\n\t" "l8ui %[c], %[s], 2\n\t" "l8ui %[e], %[s], 3\n\t"
+    "addx4 %[a], %[a], %[t]\n\t" "addx4 %[b], %[b], %[t]\n\t" "addx4 %[c], %[c], %[t]\n\t" "addx4 %[e], %[e], %[t]\n\t"
+    "l32i %[a], %[a], 0\n\t" "l32i %[b], %[b], 0\n\t" "l32i %[c], %[c], 0\n\t" "l32i %[e], %[e], 0\n\t"
+    "src %[p], %[p], %[a]\n\t" "s32i %[p], %[d], 0\n\t" "src %[a], %[a], %[b]\n\t" "s32i %[a], %[d], 4\n\t"
+    "src %[b], %[b], %[c]\n\t" "s32i %[b], %[d], 8\n\t" "src %[c], %[c], %[e]\n\t" "s32i %[c], %[d], 12\n\t"
+    "addi %[s], %[s], 4\n\t" "addi %[d], %[d], 16\n\t" "mov %[p], %[e]\n"
+    "1:"
+    : [a] "=&r"(a), [b] "=&r"(b), [c] "=&r"(c), [e] "=&r"(e), [s] "+&r"(s), [d] "+&r"(d), [p] "+&r"(p)
+    : [k] "r"(n >> 2), [t] "r"(t) : "memory");
+  for (n &= 3; n > 0; n--) { const uint32_t w = t[*s++]; *d++ = (p << 16) | (w >> 16); p = w; }
+  return p;
+}
+#else
+static void lutRun(u32a *d, const uint8_t *s, int n) { for (int i = 0; i < n; i++) d[i] = bmT[s[i]]; }
+static uint32_t lutOdd(u32a *d, const uint8_t *s, int n, uint32_t p) {
+  for (int i = 0; i < n; i++) { const uint32_t w = bmT[s[i]]; d[i] = (p << 16) | (w >> 16); p = w; }
+  return p;
+}
+#endif
+
+static VDP_NOINLINE VDP_HOT void lineEdges(u32a *d, const uint8_t *s) {
+  const uint32_t bd4 = L.bd4, odd = L.odd;
+  auto word = [&](int w) -> uint32_t { return odd ? (bmT[s[w]] << 16) | (bmT[s[w + 1]] >> 16) : bmT[s[w]]; };
+  int w = 0, w0 = L.xl >> 1, w1 = (L.xr + 1) >> 1;
+  for (; w < w0; w++) d[w] = bd4;
+  if (L.xl & 1) { d[w0] = (bd4 << 16) | (word(w0) & 0xFFFFu); w0++; }
+  if (odd) lutOdd(d + w0, s + w0 + 1, w1 - w0, bmT[s[w0]]);
+  else     lutRun(d + w0, s + w0, w1 - w0);
+  if (!(L.xr & 1)) { d[w1] = (word(w1) & 0xFFFF0000u) | (bd4 & 0xFFFFu); w1++; }
+  for (w = w1; w < MSX2_SCREEN_W / 4; w++) d[w] = bd4;
+}
+
+static inline uint32_t patWord(uint32_t p, uint32_t cc) {
+  const uint32_t b = (cc & 15) * 0x11111111u, f = (cc >> 4) * 0x11111111u;
+  return b ^ ((b ^ f) & nibW[p]);
+}
+#if defined(__XTENSA__)
+#define PAT_LOOP(CT) \
+  uint32_t c, p, f; \
+  asm volatile( \
+    "loopgtz %[n], 1f\n\t" \
+    "l8ui %[c], %[nm], 0\n\t" "addi %[nm], %[nm], 1\n\t" "addx8 %[p], %[c], %[pt]\n\t" CT \
+    "l8ui %[p], %[p], 0\n\t" "l8ui %[c], %[c], 0\n\t" \
+    "addx4 %[p], %[p], %[t]\n\t" "extui %[f], %[c], 4, 4\n\t" "l32i %[p], %[p], 0\n\t" "extui %[c], %[c], 0, 4\n\t" \
+    "xor %[f], %[f], %[c]\n\t" "mull %[f], %[f], %[k]\n\t" "mull %[c], %[c], %[k]\n\t" \
+    "and %[p], %[p], %[f]\n\t" "xor %[p], %[p], %[c]\n\t" "s32i %[p], %[o], 0\n\t" "addi %[o], %[o], 4\n" \
+    "1:" \
+    : [c] "=&r"(c), [p] "=&r"(p), [f] "=&r"(f), [nm] "+&r"(nm), [o] "+&r"(o) \
+    : [n] "r"(n), [pt] "r"(pt), [ct] "r"(ct), [t] "r"(nibW), [k] "r"(0x11111111u) : "memory"); \
+  return o
+static VDP_NOINLINE VDP_HOT uint32_t *patG3(uint32_t *o, const uint8_t *nm, int n, const uint8_t *pt, const uint8_t *ct) {
+  PAT_LOOP("addx8 %[c], %[c], %[ct]\n\t");
+}
+static VDP_NOINLINE VDP_HOT uint32_t *patG1(uint32_t *o, const uint8_t *nm, int n, const uint8_t *pt, const uint8_t *ct) {
+  PAT_LOOP("srli %[c], %[c], 3\n\t" "add %[c], %[c], %[ct]\n\t");
+}
+#undef PAT_LOOP
+#else
+static uint32_t *patG3(uint32_t *o, const uint8_t *nm, int n, const uint8_t *pt, const uint8_t *ct) {
+  for (; n > 0; n--) { const uint32_t c = (uint32_t)*nm++ << 3; *o++ = patWord(pt[c], ct[c]); }
+  return o;
+}
+static uint32_t *patG1(uint32_t *o, const uint8_t *nm, int n, const uint8_t *pt, const uint8_t *ct) {
+  for (; n > 0; n--) { const uint32_t c = *nm++; *o++ = patWord(pt[c << 3], ct[c >> 3]); }
+  return o;
+}
+#endif
+static VDP_NOINLINE uint32_t *patRest(uint32_t *o, const uint8_t *nm, int n, const uint8_t *pt, const uint8_t *ct) {
+  if (L.pmode == 2) {
+    const uint32_t cm = L.ctm & 0x7F8;
+    for (; n > 0; n--) { const uint32_t c = (uint32_t)*nm++ << 3; *o++ = patWord(pt[c], ct[c & cm]); }
+  } else {
+    for (; n > 0; n--) { const uint32_t p = pt[(uint32_t)*nm++ << 3]; *o++ = (p >> 4) * 0x1111u | (p & 15) * 0x11110000u; }
+  }
+  return o;
+}
+static VDP_NOINLINE VDP_HOT void patLine(int y) {
+  uint32_t *o = pk + 4;
+  const uint32_t mode = L.pmode;
+  if (mode == 4) {
+    const uint32_t w = (S.reg[7] & 15) * 0x11111111u;
+    for (int i = 0; i < 33; i++) o[i] = w;
+    return;
+  }
+  const uint32_t row = (uint32_t)y >> 3, yy = (uint32_t)y & 7;
+  const uint8_t *nm = L.nm + (row << 5), *pt = L.pt, *ct = L.ct;
+  uint32_t *(*fn)(uint32_t *, const uint8_t *, int, const uint8_t *, const uint8_t *);
+  if (mode == 0) { pt += yy; fn = patG1; }
+  else if (mode == 3) { pt += ((row & 3) << 1) | (((uint32_t)y >> 2) & 1); fn = patRest; }
+  else {
+    const uint32_t off = ((row & 0x18) << 8) | yy;
+    pt += off & L.ptm; ct += off & L.ctm;
+    fn = mode == 1 ? patG3 : patRest;
+  }
+  const int c = L.col, n = 32 - c, total = (L.sft | L.odd) ? 33 : 32;
+  o = fn(o, nm + c, n, pt, ct);
+  if (total > n) fn(o, nm, total - n, pt, ct);
+}
+
+static bool sprNoLimit = false;
+void vdpSetSpriteNoLimit(bool on) { sprNoLimit = on; }
+bool vdpSpriteNoLimit() { return sprNoLimit; }
+
+#if defined(__XTENSA__)
+static VDP_INLINE void pkPut(uint32_t *k, uint32_t n, uint32_t c8, const uint32_t *tab) {
+  uint32_t a, o, u;
+#define PKB(sh, ofs) \
+    "extui %[a], %[n], " #sh ", 8\n\t" "beqz %[a], 1f\n\t" "addx4 %[a], %[a], %[t]\n\t" "l32i %[o], %[k], " #ofs "\n\t" \
+    "l32i %[a], %[a], 0\n\t" "xor %[u], %[o], %[c]\n\t" "and %[u], %[u], %[a]\n\t" "xor %[o], %[o], %[u]\n\t" "s32i %[o], %[k], " #ofs "\n" "1:\n\t"
+  asm volatile(PKB(24, 0) PKB(16, 4) PKB(8, 8) PKB(0, 12)
+    : [a] "=&r"(a), [o] "=&r"(o), [u] "=&r"(u) : [k] "r"(k), [n] "r"(n), [c] "r"(c8), [t] "r"(tab) : "memory");
+#undef PKB
+}
+static VDP_INLINE uint32_t mul32(uint32_t a, uint32_t b) { uint32_t r; asm("mull %0, %1, %2" : "=r"(r) : "r"(a), "r"(b)); return r; }
+#else
+static VDP_INLINE void pkPut(uint32_t *k, uint32_t n, uint32_t c8, const uint32_t *tab) {
+  for (int i = 0; i < 4; i++, n <<= 8) { const uint32_t o = k[i]; k[i] = o ^ ((o ^ c8) & tab[n >> 24]); }
+}
+static VDP_INLINE uint32_t mul32(uint32_t a, uint32_t b) { return a * b; }
+#endif
+
+struct SprGroup { uint32_t st, w, d0, d1; };
+static VDP_NOINLINE VDP_HOT void sprCC(SprGroup *g, uint32_t w, uint32_t p0, uint32_t p1, uint32_t c8) {
+  uint32_t *const occ = sprOcc + w, *const grp = sprGrp + w, *k = pk + w * 4;
+  if (g->st != 3) {
+    for (int i = 0; i < 11; i++) sprGrp[i] = 0;
+    if (g->st == 2) { sprGrp[g->w] = g->d0; sprGrp[g->w + 1] = g->d1; }
+    g->st = 3;
+  }
+  const uint32_t o0 = occ[0], o1 = occ[1], n0 = p0 & ~o0, n1 = p1 & ~o1;
+  uint32_t r0 = p0 & grp[0], r1 = p1 & grp[1];
+  occ[0] = o0 | p0; occ[1] = o1 | p1;
+  grp[0] |= n0; grp[1] |= n1;
+  if (n0) pkPut(k, n0, c8, nibW);
+  if (n1) pkPut(k + 4, n1, c8, nibW);
+  for (int i = 0; r0; r0 <<= 8, i++) k[i] |= c8 & nibW[r0 >> 24];
+  for (int i = 4; r1; r1 <<= 8, i++) k[i] |= c8 & nibW[r1 >> 24];
+}
+
+static VDP_NOINLINE VDP_HOT void sprLine(uint32_t ms, uint32_t y1) {
+  { uint32_t *const o = sprOcc; for (int i = 0; i < 11; i++) o[i] = 0; }
+  const uint32_t fl = L.spf;
+  const uint8_t *const sat = shA + ((fl & SF_MODE2) ? 0x200 : 0);
+  int left = sprNoLimit ? 32 : ((fl & SF_MODE2) ? 8 : 4);
+  uint32_t coll = 0;
+  SprGroup g;
+  g.st = 0;
+#if MSX2_PROFILE
+  P.sprLines++;
+#endif
+  do {
+    const uint32_t i = sprClz(ms);
+    ms ^= 0x80000000u >> i;
+    if (--left < 0) {
+      if (!(S.status[0] & 0x40)) S.status[0] = (uint8_t)((S.status[0] & 0xA0) | 0x40 | i);
+      break;
+    }
+#if MSX2_PROFILE
+    P.sprVis++;
+#endif
+    const uint8_t *const e = sat + i * 4;
+    uint32_t row = (y1 - e[0]) & 0xFF, x = e[1], m;
+    if (fl & SF_MAG) row >>= 1;
+    const uint32_t cc = (fl & SF_MODE2) ? shA[i * 16 + row] : (e[3] & 0x8Fu);
+    if (cc & 0x40) { if (!g.st) continue; }
+    else g.st = 1;
+    const uint8_t *q = shP + row;
+    if (fl & SF_BIG) {
+      q += (e[2] & 0xFCu) * 8;
+      m = (fl & SF_MAG) ? ((uint32_t)sprDbl[q[0]] << 16) | sprDbl[q[16]] : ((uint32_t)q[0] << 24) | ((uint32_t)q[16] << 16);
+    } else {
+      q += e[2] * 8u;
+      m = (fl & SF_MAG) ? (uint32_t)sprDbl[q[0]] << 16 : (uint32_t)q[0] << 24;
+    }
+    if (cc & 0x80) {
+      if (x < 32) { m = x ? m << (32 - x) : 0; x = 0; }
+      else x -= 32;
+    }
+    if (MSX2_UNLIKELY(x > 224)) m &= ~(0xFFFFFFFFu >> (256 - x));
+    if (!m) continue;
+    x += (uint32_t)L.ox;
+    const uint32_t w = x >> 5, s = x & 31;
+    const uint32_t p0 = m >> s, p1 = (m << 1) << (31 - s);
+    const uint32_t col = cc & 15, c8 = mul32(col, 0x11111111u);
+    if (MSX2_UNLIKELY(cc & 0x40)) {
+      if (col || (fl & SF_TP)) sprCC(&g, w, p0, p1, c8);
+      continue;
+    }
+    uint32_t *const occ = sprOcc + w;
+    const uint32_t o0 = occ[0], o1 = occ[1];
+    const uint32_t h0 = p0 & o0, h1 = p1 & o1;
+    if (!(cc & 0x20)) coll |= h0 | h1;
+    if (MSX2_UNLIKELY(!col) && !(fl & SF_TP)) {
+      if (!(fl & SF_MODE2)) { occ[0] = o0 | p0; occ[1] = o1 | p1; }
+      continue;
+    }
+    const uint32_t n0 = p0 ^ h0, n1 = p1 ^ h1;
+    occ[0] = o0 | p0; occ[1] = o1 | p1;
+    g.st = 2; g.w = w; g.d0 = n0; g.d1 = n1;
+    uint32_t *const k = pk + w * 4;
+    const uint32_t *const tab = nibW;
+    if (n0) pkPut(k, n0, c8, tab);
+    if (n1) pkPut(k + 4, n1, c8, tab);
+  } while (ms);
+  if (coll) S.status[0] |= 0x20;
 }
 
 static VDP_NOINLINE void bgText1(u32a *d, int y, uint32_t bd4) {
@@ -1129,134 +1668,7 @@ static VDP_NOINLINE void bgText2(u32a *d, int y, uint32_t bd4) {
   d[0] = d[1] = d[2] = d[3] = bd4;
 }
 
-static inline void patWords(const LineTabs *T, uint32_t p, uint32_t cc,
-                            uint32_t &w0, uint32_t &w1, uint32_t &w2, uint32_t &w3) {
-  const uint8_t *pw = (const uint8_t *)T->plW, *nb = (const uint8_t *)T->nib;
-  uint32_t B = *(const uint32_t *)(pw + ((cc & 15) << 2));
-  uint32_t X = *(const uint32_t *)(pw + ((cc >> 4) << 2)) ^ B;
-  const uint32_t *a = (const uint32_t *)(nb + ((p >> 4) << 3));
-  const uint32_t *b = (const uint32_t *)(nb + ((p & 15) << 3));
-  w0 = B ^ (X & a[0]); w1 = B ^ (X & a[1]); w2 = B ^ (X & b[0]); w3 = B ^ (X & b[1]);
-}
-struct PatG1 {
-  const uint8_t *pt, *ct;
-  const LineTabs *T;
-  inline void gen(uint32_t ch, uint32_t &w0, uint32_t &w1, uint32_t &w2, uint32_t &w3) const {
-    patWords(T, pt[ch << 3], ct[ch >> 3], w0, w1, w2, w3);
-  }
-};
-struct PatG2 {
-  const uint8_t *pt, *ct;
-  const LineTabs *T;
-  uint32_t cm;
-  inline void gen(uint32_t ch, uint32_t &w0, uint32_t &w1, uint32_t &w2, uint32_t &w3) const {
-    ch <<= 3;
-    patWords(T, pt[ch], ct[ch & cm], w0, w1, w2, w3);
-  }
-};
-struct PatG3 {
-  const uint8_t *pt, *ct;
-  const LineTabs *T;
-  inline void gen(uint32_t ch, uint32_t &w0, uint32_t &w1, uint32_t &w2, uint32_t &w3) const {
-    ch <<= 3;
-    patWords(T, pt[ch], ct[ch], w0, w1, w2, w3);
-  }
-};
-struct PatMC {
-  const uint8_t *pt;
-  const LineTabs *T;
-  inline void gen(uint32_t ch, uint32_t &w0, uint32_t &w1, uint32_t &w2, uint32_t &w3) const {
-    uint32_t p = pt[ch << 3];
-    w0 = w1 = T->plW[p >> 4];
-    w2 = w3 = T->plW[p & 15];
-  }
-};
-
-template <class G, bool Odd>
-static VDP_NOINLINE u32a *patRun(u32a *o, const G g, const uint8_t *nm, int n, uint32_t &prev) {
-  uint32_t pv = prev;
-  for (int i = 0; i < n; i++, o += 4) {
-    uint32_t w0, w1, w2, w3;
-    g.gen(nm[i], w0, w1, w2, w3);
-    if (Odd) {
-      uint32_t t = w3;
-      w3 = (w2 << 16) | (w3 >> 16); w2 = (w1 << 16) | (w2 >> 16);
-      w1 = (w0 << 16) | (w1 >> 16); w0 = (pv << 16) | (w0 >> 16);
-      pv = t;
-    }
-    o[0] = w0; o[1] = w1; o[2] = w2; o[3] = w3;
-  }
-  prev = pv;
-  return o;
-}
-template <class G, bool Odd>
-static inline void patLine(u32a *d, const G &g, const uint8_t *nm, int k) {
-  int c = k >> 2, j0 = k & 3;
-  uint32_t prev = 0, w0, w1, w2, w3;
-  if (Odd) { g.gen(nm[(c - 1) & 31], w0, w1, w2, w3); prev = w3; }
-  u32a *o = d;
-  if (j0) {
-    g.gen(nm[c], w0, w1, w2, w3);
-    if (Odd) {
-      uint32_t t = w3;
-      w3 = (w2 << 16) | (w3 >> 16); w2 = (w1 << 16) | (w2 >> 16);
-      w1 = (w0 << 16) | (w1 >> 16); w0 = (prev << 16) | (w0 >> 16);
-      prev = t;
-    }
-    if (j0 == 1)      { d[0] = w1; d[1] = w2; d[2] = w3; d[127] = w0; }
-    else if (j0 == 2) { d[0] = w2; d[1] = w3; d[126] = w0; d[127] = w1; }
-    else              { d[0] = w3; d[125] = w0; d[126] = w1; d[127] = w2; }
-    o = d + 4 - j0;
-    c = (c + 1) & 31;
-  }
-  int total = j0 ? 31 : 32, n1 = 32 - c;
-  if (n1 > total) n1 = total;
-  o = patRun<G, Odd>(o, g, nm + c, n1, prev);
-  patRun<G, Odd>(o, g, nm, total - n1, prev);
-}
-template <class G>
-static inline void patScroll(u32a *d, const G &g, const uint8_t *nm, int hs) {
-  if (hs & 1) patLine<G, true>(d, g, nm, ((hs >> 1) + 1) & 127);
-  else        patLine<G, false>(d, g, nm, hs >> 1);
-}
-
-static VDP_NOINLINE void bgPattern(int m, u32a *d, int y) {
-  int hs = (((S.reg[26] & 0x3F) << 3) - (S.reg[27] & 7)) & 255;
-  int row = y >> 3, yy = y & 7;
-  const uint8_t *nm = &vram[((uint32_t)(S.reg[2] & 0x7F) << 10) | ((uint32_t)row << 5)];
-  if (m == MODE_G1) {
-    PatG1 g;
-    g.pt = &vram[((uint32_t)(S.reg[4] & 0x3F) << 11) | yy];
-    g.ct = &vram[((uint32_t)(S.reg[10] & 7) << 14) | ((uint32_t)S.reg[3] << 6)];
-    g.T = &LT;
-    patScroll(d, g, nm, hs);
-  } else if (m == MODE_MC) {
-    PatMC g;
-    g.pt = &vram[((uint32_t)(S.reg[4] & 0x3F) << 11) | ((row & 3) << 1) | ((y >> 2) & 1)];
-    g.T = &LT;
-    patScroll(d, g, nm, hs);
-  } else {
-    uint32_t off   = ((uint32_t)(row & 0x18) << 8) | yy;
-    uint32_t pmask = ((uint32_t)(S.reg[4] & 3) << 11) | 0x7FF;
-    uint32_t cmask = ((uint32_t)(S.reg[3] & 0x7F) << 6) | 0x3F;
-    const uint8_t *pt = &vram[((uint32_t)(S.reg[4] & 0x3C) << 11) | (off & pmask)];
-    const uint8_t *ct = &vram[((uint32_t)(S.reg[10] & 7) << 14) | ((uint32_t)(S.reg[3] & 0x80) << 6) | (off & cmask)];
-    if ((cmask & 0x7F8) == 0x7F8) {
-      PatG3 g; g.pt = pt; g.ct = ct; g.T = &LT;
-      patScroll(d, g, nm, hs);
-    } else {
-      PatG2 g; g.pt = pt; g.ct = ct; g.T = &LT; g.cm = cmask & 0x7F8;
-      patScroll(d, g, nm, hs);
-    }
-  }
-}
-
 struct BmSrc { const uint8_t *e, *o; };
-struct BmT32 {
-  enum { kStep = 1 };
-  const uint32_t *t;
-  inline uint32_t operator()(const uint8_t *e, const uint8_t *, int i) const { return t[e[i]]; }
-};
 struct BmT16 {
   enum { kStep = 1 };
   const uint16_t *t;
@@ -1269,17 +1681,6 @@ struct BmWord {
 template <class G>
 static VDP_NOINLINE u32a *bmRun(u32a *d, const G g, const uint8_t *e, const uint8_t *o, int n) {
   for (int i = 0; i < n; i++) d[i] = g(e, o, i);
-  return d + n;
-}
-static VDP_NOINLINE VDP_HOT u32a *bmRun(u32a *d, const BmT32 g, const uint8_t *e, const uint8_t *, int n) {
-  const uint32_t *t = g.t;
-  int i = 0;
-  if (!((uintptr_t)e & 3))
-    for (; i + 4 <= n; i += 4) {
-      uint32_t w = *(const u32a *)(e + i);
-      d[i] = t[w & 0xFF]; d[i + 1] = t[(w >> 8) & 0xFF]; d[i + 2] = t[(w >> 16) & 0xFF]; d[i + 3] = t[w >> 24];
-    }
-  for (; i < n; i++) d[i] = t[e[i]];
   return d + n;
 }
 template <class G>
@@ -1301,18 +1702,6 @@ static inline void bmLine(u32a *d, const G g, const BmSrc &A, const BmSrc &B, in
     d = bmRunOdd(d, g, s1.e + (a + 1) * G::kStep, s1.o + (a + 1) * G::kStep, 127 - a, p);
     bmRunOdd(d, g, s2.e, s2.o, a + 1, p);
   }
-}
-
-static void bmBuild(int m) {
-  const uint8_t *pl = (const uint8_t *)plKey;
-  uint32_t hi[16], lo[16];
-  for (int i = 0; i < 16; i++) {
-    if (m == MODE_G4) { hi[i] = LT.plW[i] & 0xFFFF0000u; lo[i] = LT.plW[i] & 0x0000FFFFu; }
-    else { uint32_t a = pl[i >> 2], b = pl[i & 3]; hi[i] = (a << 16) | (b << 24); lo[i] = a | (b << 8); }
-  }
-  for (int h = 0; h < 16; h++)
-    for (int l = 0; l < 16; l++) bmT[h * 16 + l] = hi[h] | lo[l];
-  bmGen = plGen; bmMode = (uint32_t)m;
 }
 static void g6Build() {
   const uint8_t *pl = (const uint8_t *)plKey;
@@ -1350,26 +1739,16 @@ static inline void yjkPage(u32a *w, const uint8_t *e, const uint8_t *o, bool yae
   if (yae) yjkWords<true>(w, e, o); else yjkWords<false>(w, e, o);
 }
 
-static VDP_NOINLINE void bgBitmap(int m, u32a *d, int y) {
-  bool g45 = (m == MODE_G4 || m == MODE_G5);
-  uint32_t page = g45 ? ((uint32_t)(S.reg[2] & 0x60) << 10) : ((uint32_t)(S.reg[2] & 0x20) << 11);
-  int hs = ((S.reg[26] & 0x3F) << 3) - (S.reg[27] & 7);
-  bool sp2 = (S.reg[25] & 0x01) != 0;
-  uint32_t pbit = g45 ? 0x8000 : 0x10000;
-  uint32_t pa = sp2 ? (page & ~pbit) : page, pb = sp2 ? (page | pbit) : page;
-  int hsm = hs & (sp2 ? 511 : 255);
-  int k0 = hsm >> 1;
-  bool odd = (hsm & 1) != 0;
+static VDP_NOINLINE void bgPlanar(int m, u32a *d, int y) {
+  const uint32_t page = (uint32_t)(S.reg[2] & 0x20) << 11;
+  const int hs = ((S.reg[26] & 0x3F) << 3) - (S.reg[27] & 7);
+  const bool sp2 = (S.reg[25] & 0x01) != 0;
+  const uint32_t pa = sp2 ? (page & ~0x10000u) : page, pb = sp2 ? (page | 0x10000u) : page;
+  const int hsm = hs & (sp2 ? 511 : 255);
+  const int k0 = hsm >> 1;
+  const bool odd = (hsm & 1) != 0;
   BmSrc A, B;
-  if (g45) {
-    A.e = &vram[(pa + ((uint32_t)y << 7)) & 0x1FFFF]; A.o = A.e;
-    B.e = &vram[(pb + ((uint32_t)y << 7)) & 0x1FFFF]; B.o = B.e;
-    if (bmGen != plGen || bmMode != (uint32_t)m) bmBuild(m);
-    BmT32 g; g.t = bmT;
-    bmLine(d, g, A, B, k0, odd);
-    return;
-  }
-  uint32_t p = ((pa + ((uint32_t)y << 8)) >> 1) & 0xFFFF, q = ((pb + ((uint32_t)y << 8)) >> 1) & 0xFFFF;
+  const uint32_t p = ((pa + ((uint32_t)y << 8)) >> 1) & 0xFFFF, q = ((pb + ((uint32_t)y << 8)) >> 1) & 0xFFFF;
   A.e = &vram[p]; A.o = &vram[0x10000 + p];
   B.e = &vram[q]; B.o = &vram[0x10000 + q];
   if (m == MODE_G6) {
@@ -1402,433 +1781,151 @@ static VDP_NOINLINE void bgBitmap(int m, u32a *d, int y) {
   }
 }
 
-#define SPR_MAX 32
-static bool sprNoLimit = false;
-void vdpSetSpriteNoLimit(bool on) { sprNoLimit = on; }
-bool vdpSpriteNoLimit() { return sprNoLimit; }
-static inline uint32_t sprBits(uint32_t bits, bool mag) {
-  if (!mag) return bits << 16;
-  bits = (bits | (bits << 8)) & 0x00FF00FFu;
-  bits = (bits | (bits << 4)) & 0x0F0F0F0Fu;
-  bits = (bits | (bits << 2)) & 0x33333333u;
-  bits = (bits | (bits << 1)) & 0x55555555u;
-  return bits | (bits << 1);
-}
-static inline uint32_t sprClip(uint32_t m, int sx, int &x0) {
-  if (sx < 0) { x0 = 0; return (sx <= -32) ? 0 : (m << -sx); }
-  x0 = sx;
-  if (sx > 224) m &= ~(0xFFFFFFFFu >> (256 - sx));
-  return m;
-}
-static inline uint32_t sprBlocks(int x0, int sx, int h) {
-  int x1 = sx + h - 1; if (x1 > 255) x1 = 255;
-  return ((2u << (x1 >> 3)) - 1) & ~((1u << (x0 >> 3)) - 1);
-}
-
-static VDP_NOINLINE VDP_HOT uint32_t sprDraw1(u16a *p, uint32_t m, uint32_t v) {
-  uint32_t r = 0;
-  for (; m; m <<= 1, p++) {
-    if (!(m & 0x80000000u)) continue;
-    if (*p) { r |= 0x20; continue; }
-    *p = (uint16_t)v; r |= 1;
-  }
-  return r;
-}
-static VDP_NOINLINE VDP_HOT uint32_t sprDrawN(u16a *p, uint32_t m, uint32_t v, uint32_t cbit, bool draw) {
-  uint32_t r = 0;
-  for (; m; m <<= 1, p++) {
-    if (!(m & 0x80000000u)) continue;
-    if (*p) { r |= cbit; continue; }
-    if (draw) { *p = (uint16_t)v; r |= 1; }
-  }
-  return r;
-}
-static VDP_NOINLINE VDP_HOT uint32_t sprDrawOr(u16a *p, uint32_t m, uint32_t v, uint32_t group, bool draw) {
-  uint32_t r = 0, cb = v & 0xFF00;
-  for (; m; m <<= 1, p++) {
-    if (!(m & 0x80000000u)) continue;
-    uint32_t o = *p;
-    if (o) {
-      if ((o & 0xFF) == group) *p = (uint16_t)(o | cb);
-      continue;
-    }
-    if (draw) { *p = (uint16_t)v; r |= 1; }
-  }
-  return r;
-}
-
-static VDP_NOINLINE VDP_HOT bool spritesMode1(int y, uint32_t &used) {
-  uint32_t sat = ((uint32_t)(S.reg[11] & 3) << 15) | ((uint32_t)S.reg[5] << 7);
-  uint32_t pgen = (uint32_t)(S.reg[6] & 0x3F) << 11;
-  bool big = (S.reg[1] & 2) != 0, mag = (S.reg[1] & 1) != 0;
-  int h = (big ? 16 : 8) << (mag ? 1 : 0);
-  u16a *sp = sprPix();
-  bool any = false;
-  int count = 0;
-  uint32_t coll = 0, blk = 0;
-  shSetup(sat, 128, pgen);
-  const uint8_t *a = shA;
-  const uint8_t *pg = shP;
-  uint32_t y1 = (uint32_t)(y - 1);
-  for (int i = 0; i < 32; i++, a += 4) {
-    if (a[0] == 208) break;
-    uint32_t dy = (y1 - a[0]) & 0xFF;
-    if (dy >= (uint32_t)h) continue;
-    if (++count > 4 && !sprNoLimit) {
-      if (!(S.status[0] & 0x40)) S.status[0] = (S.status[0] & 0xA0) | 0x40 | i;
-      break;
-    }
-#if MSX2_PROFILE
-    P.sprVis++;
-#endif
-    int sx = a[1] - ((a[3] & 0x80) ? 32 : 0);
-    uint32_t color = a[3] & 15;
-    uint32_t pat = big ? (a[2] & 0xFC) : a[2];
-    uint32_t pa = pat * 8 + (mag ? (dy >> 1) : dy);
-    uint32_t bits = (uint32_t)pg[pa] << 8;
-    if (big) bits |= pg[pa + 16];
-    int x;
-    uint32_t m = sprClip(sprBits(bits, mag), sx, x);
-    if (!m) continue;
-    blk |= sprBlocks(x, sx, h);
-    uint32_t r = sprDraw1(sp + x, m, 1 | (color << 8));
-    coll |= r;
-    if ((r & 1) && color) any = true;
-  }
-  S.status[0] |= coll & 0x20;
-  used = blk;
-  return any;
-}
-
-static VDP_NOINLINE VDP_HOT uint32_t sprScan2(const uint8_t *ys, int st, uint32_t y1, uint32_t h, uint32_t *vis) {
-  uint32_t n = 0;
-  for (uint32_t i = 0; i < 32; i++, ys += st) {
-    uint32_t sy = *ys;
-    if (sy == 216) break;
-    uint32_t dy = (y1 - sy) & 0xFF;
-    if (dy >= h) continue;
-    if (n >= 8 && !sprNoLimit) return n | 0x80 | (i << 8);
-    vis[n++] = i | (dy << 8);
-  }
-  return n;
-}
-
-static VDP_NOINLINE VDP_HOT bool spritesMode2(int y, bool pl, uint32_t &used) {
-  uint32_t ctab = ((uint32_t)(S.reg[11] & 3) << 15) | ((uint32_t)(S.reg[5] & 0xF8) << 7);
-  uint32_t sat = ctab + 0x200;
-  uint32_t pgen = (uint32_t)(S.reg[6] & 0x3F) << 11;
-  bool big = (S.reg[1] & 2) != 0, mag = (S.reg[1] & 1) != 0;
-  int h = (big ? 16 : 8) << (mag ? 1 : 0);
-  bool tp = (S.reg[8] & 0x20) != 0;
-  uint32_t vis[SPR_MAX];
-  const uint8_t *tabA = nullptr, *tabP = nullptr;
-  if (!pl) { shSetup(ctab, 0x280, pgen); tabA = shA; tabP = shP; }
-  const uint8_t *ys = pl ? &vram[sat >> 1] : tabA + 0x200;
-  uint32_t r9 = sprScan2(ys, pl ? 2 : 4, (uint32_t)(y - 1), (uint32_t)h, vis);
-  int n = (int)(r9 & 0x7F);
-  if ((r9 & 0x80) && !(S.status[0] & 0x40)) S.status[0] = (uint8_t)((S.status[0] & 0xA0) | 0x40 | (r9 >> 8));
-#if MSX2_PROFILE
-  P.sprVis += n;
-#endif
-  if (!n) return false;
-
-  u16a *sp = sprPix();
-  uint32_t flags = 0, blk = 0;
-  int group = 0;
-  for (int k = 0; k < n; k++) {
-    int i = vis[k] & 0xFF, row = (int)(vis[k] >> (mag ? 9 : 8));
-    int sx;
-    uint32_t pat, cc;
-    if (tabA) {
-      const uint8_t *e = tabA + 0x200 + i * 4;
-      sx = e[1]; pat = e[2]; cc = tabA[i * 16 + row];
-    } else {
-      uint32_t a = sat + i * 4;
-      sx = vr(a + 1, true); pat = vr(a + 2, true); cc = vr(ctab + i * 16 + row, true);
-    }
-    if (big) pat &= 0xFC;
-    if (cc & 0x80) sx -= 32;
-    bool orMode = (cc & 0x40) != 0;
-    bool noColl = (cc & 0x20) != 0;
-    uint32_t color = cc & 15;
-    if (orMode) {
-      if (!group) continue;
-    } else {
-      group = i + 1;
-    }
-    uint32_t bits;
-    if (tabP) {
-      uint32_t pa = pat * 8 + row;
-      bits = (uint32_t)tabP[pa] << 8;
-      if (big) bits |= tabP[pa + 16];
-    } else {
-      uint32_t pa = pgen + pat * 8 + row;
-      bits = (uint32_t)vr(pa, true) << 8;
-      if (big) bits |= vr(pa + 16, true);
-    }
-    int x;
-    uint32_t m = sprClip(sprBits(bits, mag), sx, x);
-    if (!m) continue;
-    blk |= sprBlocks(x, sx, h);
-    bool draw = color || tp;
-    uint32_t v = group | (color << 8);
-    uint32_t r = orMode ? sprDrawOr(sp + x, m, v, group, draw) : sprDrawN(sp + x, m, v, noColl ? 0 : 0x20, draw);
-    flags |= r;
-  }
-  S.status[0] |= flags & 0x20;
-  used = blk;
-  return (flags & 1) != 0;
-}
-
-struct SprE {
-  uint32_t m;
-  uint8_t  x, col, draw, ic;
-};
-static MSX2_DRAM SprE sprE[SPR_MAX];
-
-#if defined(__GNUC__)
-static inline uint32_t sprClz(uint32_t v) { return (uint32_t)__builtin_clz(v); }
-#else
-static inline uint32_t sprClz(uint32_t v) { unsigned long i; _BitScanReverse(&i, v); return 31 - i; }
-#endif
-
-static VDP_NOINLINE VDP_HOT int sprPrep2(int y, bool pl) {
-  uint32_t ctab = ((uint32_t)(S.reg[11] & 3) << 15) | ((uint32_t)(S.reg[5] & 0xF8) << 7);
-  uint32_t sat = ctab + 0x200;
-  uint32_t pgen = (uint32_t)(S.reg[6] & 0x3F) << 11;
-  bool big = (S.reg[1] & 2) != 0, mag = (S.reg[1] & 1) != 0;
-  int h = (big ? 16 : 8) << (mag ? 1 : 0);
-  bool tp = (S.reg[8] & 0x20) != 0;
-  uint32_t vis[SPR_MAX];
-  const uint8_t *tabA = nullptr, *tabP = nullptr;
-  if (!pl) { shSetup(ctab, 0x280, pgen); tabA = shA; tabP = shP; }
-  const uint8_t *ys = pl ? &vram[sat >> 1] : tabA + 0x200;
-  uint32_t r9 = sprScan2(ys, pl ? 2 : 4, (uint32_t)(y - 1), (uint32_t)h, vis);
-  int n = (int)(r9 & 0x7F);
-  if ((r9 & 0x80) && !(S.status[0] & 0x40)) S.status[0] = (uint8_t)((S.status[0] & 0xA0) | 0x40 | (r9 >> 8));
-#if MSX2_PROFILE
-  P.sprVis += n;
-#endif
-  int cnt = 0;
-  bool anyDraw = false;
-  for (int k = 0; k < n; k++) {
-    int i = vis[k] & 0xFF, row = (int)(vis[k] >> (mag ? 9 : 8));
-    int sx;
-    uint32_t pat, cc, bits;
-    if (tabA) {
-      const uint8_t *e = tabA + 0x200 + i * 4;
-      sx = e[1]; pat = e[2]; cc = tabA[i * 16 + row];
-      if (big) pat &= 0xFC;
-      uint32_t pa = pat * 8 + row;
-      bits = (uint32_t)tabP[pa] << 8;
-      if (big) bits |= tabP[pa + 16];
-    } else {
-      uint32_t a = sat + i * 4;
-      sx = vr(a + 1, true); pat = vr(a + 2, true); cc = vr(ctab + i * 16 + row, true);
-      if (big) pat &= 0xFC;
-      uint32_t pa = pgen + pat * 8 + row;
-      bits = (uint32_t)vr(pa, true) << 8;
-      if (big) bits |= vr(pa + 16, true);
-    }
-    if (cc & 0x40) return -1;
-    if (cc & 0x80) sx -= 32;
-    int x;
-    uint32_t m = sprClip(sprBits(bits, mag), sx, x);
-    if (!m) continue;
-    SprE &e = sprE[cnt++];
-    e.m = m; e.x = (uint8_t)x; e.col = (uint8_t)(cc & 15);
-    e.draw = (cc & 15) || tp;
-    e.ic = (cc & 0x20) != 0;
-    anyDraw |= e.draw != 0;
-  }
-  return anyDraw ? cnt : 0;
-}
-
-static inline void sprPut(u32a *o, uint32_t nw, uint32_t c32) {
-  while (nw) {
-    uint32_t z = sprClz(nw) & ~3u;
-    uint32_t q = (nw << z) >> 28;
-    u32a *p = o + (z >> 1);
-    if (q == 15) {
-      p[0] = c32; p[1] = c32;
-    } else {
-      uint32_t m0 = LT.nib[q][0], m1 = LT.nib[q][1];
-      p[0] = (p[0] & ~m0) | (c32 & m0);
-      p[1] = (p[1] & ~m1) | (c32 & m1);
-    }
-    nw &= ~(0xF0000000u >> z);
-  }
-}
-
-static VDP_NOINLINE VDP_HOT void sprDraw2(u32a *d, int n) {
-  uint32_t occ[9] = { 0 };
-  uint32_t coll = 0;
-  for (int k = 0; k < n; k++) {
-    const SprE &e = sprE[k];
-    uint32_t w = e.x >> 5, s = e.x & 31;
-    uint32_t p0 = e.m >> s, p1 = s ? e.m << (32 - s) : 0;
-    if (!e.ic) coll |= (p0 & occ[w]) | (p1 & occ[w + 1]);
-    if (!e.draw) continue;
-    uint32_t n0 = p0 & ~occ[w], n1 = p1 & ~occ[w + 1];
-    occ[w] |= p0; occ[w + 1] |= p1;
-    if (!d) continue;
-    uint32_t c32 = sprW[e.col] | (sprW[e.col] << 16);
-    if (n0) sprPut(d + w * 16, n0, c32);
-    if (n1) sprPut(d + (w + 1) * 16, n1, c32);
-  }
-  if (coll) S.status[0] |= 0x20;
-}
-
-static VDP_NOINLINE VDP_HOT void sprFinish(u32a *d, uint32_t used, uint32_t cond) {
-  u32a *s = (u32a *)sprPix();
-  if (d) {
-    const uint32_t *cw = sprW;
-    uint32_t c2 = cond << 16;
-    for (; used; s += 4, d += 4, used >>= 1) {
-      if (!(used & 1)) continue;
-      for (int i = 0; i < 4; i++) {
-        uint32_t v = s[i];
-        if (!v) continue;
-        uint32_t o = d[i];
-        if (v & cond) o = (o & 0x0000FFFFu) | (cw[(v >> 8) & 15] << 16);
-        if (v & c2)   o = (o & 0xFFFF0000u) | cw[v >> 24];
-        d[i] = o;
-        s[i] = 0;
-      }
-    }
-  } else {
-    for (; used; s += 4, used >>= 1)
-      if (used & 1) { s[0] = 0; s[1] = 0; s[2] = 0; s[3] = 0; }
-  }
-}
 static void sprBuildW(uint32_t cls) {
   const uint8_t *pl = (const uint8_t *)plKey;
-  for (int c = 0; c < 16; c++) {
-    uint32_t v;
-    if (cls == 2) v = g7SprNat[c] * 0x0101u;
-    else if (cls == 1) v = pl[(c >> 2) & 3] | ((uint32_t)pl[c & 3] << 8);
-    else v = pl[c] * 0x0101u;
-    sprW[c] = v;
-  }
+  for (int c = 0; c < 16; c++) sprW[c] = (cls == 2 ? g7SprNat[c] : pl[c]) * 0x0101u;
   sprWGen = plGen; sprWMode = cls | ((uint32_t)syncBits << 8);
+}
+static VDP_NOINLINE void sprOver(u32a *d, uint32_t cls) {
+  if (sprWGen != plGen || sprWMode != (cls | ((uint32_t)syncBits << 8))) sprBuildW(cls);
+  for (int w = 1; w < 9; w++, d += 16) {
+    uint32_t n = sprOcc[w];
+    while (n) {
+      const uint32_t z = sprClz(n) & ~3u, q = (n << z) >> 28;
+      const uint8_t *b = (const uint8_t *)(pk + w * 4) + (z >> 1);
+      u32a *o = d + (z >> 1);
+      const uint32_t m0 = LT.nib[q][0], m1 = LT.nib[q][1];
+      o[0] = (o[0] & ~m0) | (((sprW[b[0] >> 4] << 16) | sprW[b[0] & 15]) & m0);
+      o[1] = (o[1] & ~m1) | (((sprW[b[1] >> 4] << 16) | sprW[b[1] & 15]) & m1);
+      n &= ~(0xF0000000u >> z);
+    }
+  }
+}
+
+static void shiftOut(u32a *o, const u32a *d, int dx, uint32_t bd4) {
+  const int W = MSX2_SCREEN_W / 4, q = (dx < 0 ? -dx : dx) >> 1;
+  int w = 0;
+  if (dx > 0) {
+    for (; w < q; w++) o[w] = bd4;
+    if (dx & 1) {
+      uint32_t p = bd4;
+      for (; w < W; w++) { const uint32_t c = d[w - q]; o[w] = (p << 16) | (c >> 16); p = c; }
+    } else {
+      for (; w < W; w++) o[w] = d[w - q];
+    }
+  } else {
+    if (dx & 1) {
+      uint32_t p = d[q];
+      for (; w + q + 1 < W; w++) { const uint32_t c = d[w + q + 1]; o[w] = (p << 16) | (c >> 16); p = c; }
+      o[w++] = (p << 16) | (bd4 >> 16);
+    } else {
+      for (; w + q < W; w++) o[w] = d[w + q];
+    }
+    for (; w < W; w++) o[w] = bd4;
+  }
 }
 
 static void fillRow(int row, uint8_t c) {
   if (row >= 0 && row < MSX2_SCREEN_H) memset(outRows[row], c, MSX2_SCREEN_W);
 }
 
-static uint8_t borderColor(int m) {
-  if (m == MODE_G7) return g7Nat[S.reg[7]];
-  if (m == MODE_G5) return palNat[S.reg[7] & 3];
-  return palNat[S.reg[7] & 15];
+static VDP_NOINLINE void renderOther(int y, u32a *out, uint32_t ms) {
+  if (L.kind == K_OFF) { if (out) memset(out, L.bd, MSX2_SCREEN_W); return; }
+  const int m = L.m;
+  const uint32_t bd4 = L.bd4;
+  bool ov = false;
+  if (ms) {
+    sprLine(ms, (uint32_t)(y - 1));
+    for (int w = 1; w < 9; w++) if (sprOcc[w]) ov = true;
+  }
+  if (!out) return;
+  u32a *d = (ov || L.msk || L.dx) ? (u32a *)lbOut : out;
+  if (m == MODE_T1) bgText1(d, y, bd4);
+  else if (m == MODE_T2) bgText2(d, y, bd4);
+  else bgPlanar(m, d, y);
+  if (ov) sprOver(d, m == MODE_G7 ? 2 : 0);
+  if (L.msk) d[0] = d[1] = d[2] = d[3] = bd4;
+  if (L.dx) shiftOut(out, d, L.dx, bd4);
+  else if (d != out) memcpy(out, d, MSX2_SCREEN_W);
 }
 
-static VDP_NOINLINE void adjustLine(u32a *d, int dx, uint32_t bd4) {
-  const int W = MSX2_SCREEN_W / 4;
-  int q = (dx >= 0 ? dx : -dx) >> 1;
-  bool odd = (dx & 1) != 0;
-  auto at = [&](int i) -> uint32_t { return (i >= 0 && i < W) ? d[i] : bd4; };
-  if (dx > 0) {
-    for (int w = W - 1; w >= 0; w--)
-      d[w] = odd ? ((at(w - q - 1) << 16) | (at(w - q) >> 16)) : at(w - q);
+static VDP_NOINLINE VDP_HOT void renderLine(int line, int row) {
+  if (MSX2_UNLIKELY(cfgDirty)) lineSetup();
+  const int y = (line + S.reg[23]) & 0xFF;
+  u32a *const out = (unsigned)row < MSX2_SCREEN_H ? (u32a *)outRows[row] : 0;
+  const uint32_t kind = L.kind;
+#if MSX2_PROFILE
+  const uint32_t t0 = msx2ProfClock();
+  if (kind != K_OFF) {
+    P.lines++;
+    P.modeLines[L.m & 31]++;
+    if (S.reg[26] | S.reg[27]) P.hsLines++;
+    if (S.reg[18]) P.adjLines++;
+  }
+#endif
+  uint32_t ms = 0;
+  if (L.spr && kind != K_OFF) {
+    if (MSX2_UNLIKELY(sprYDirty)) sprYUpdate();
+    ms = sprLn[(uint8_t)(y - 1)] & sprVal;
+  }
+  if (MSX2_UNLIKELY(kind < K_BITMAP)) { renderOther(y, out, ms); return; }
+  const uint8_t *s = (const uint8_t *)(pk + 4);
+  if (kind == K_BITMAP) {
+    const uint32_t a = L.sft & 127;
+    const uint8_t *s1 = ((L.sft & 128) ? L.pb : L.pa) + (y << 7), *s2 = ((L.sft & 128) ? L.pa : L.pb) + (y << 7);
+    if (!(ms | L.edge)) {
+      if (!out) return;
+      if (!L.odd) {
+        lutRun(out, s1 + a, 128 - (int)a);
+        if (a) lutRun(out + 128 - a, s2, (int)a);
+      } else {
+        const uint32_t p = lutOdd(out, s1 + a + 1, 127 - (int)a, bmT[s1[a]]);
+        lutOdd(out + 127 - a, s2, (int)a + 1, p);
+      }
+#if MSX2_PROFILE
+      P.outCycles += msx2ProfClock() - t0;
+#endif
+      return;
+    }
+    uint8_t *d = (uint8_t *)(pk + 4);
+    memcpy(d, s1 + a, 128 - a);
+    if (a + L.odd) memcpy(d + 128 - a, s2, a + L.odd);
   } else {
-    for (int w = 0; w < W; w++)
-      d[w] = odd ? ((at(w + q) << 16) | (at(w + q + 1) >> 16)) : at(w + q);
+    patLine(y);
+    s += L.sft;
   }
+#if MSX2_PROFILE
+  const uint32_t t1 = msx2ProfClock();
+  P.outCycles += t1 - t0;
+#endif
+  if (ms) sprLine(ms, (uint32_t)(y - 1));
+#if MSX2_PROFILE
+  const uint32_t t2 = msx2ProfClock();
+  P.sprCycles += t2 - t1;
+#endif
+  if (!out) return;
+  if (L.edge) lineEdges(out, s);
+  else if (!L.odd) lutRun(out, s, 128);
+  else lutOdd(out, s + 1, 128, bmT[s[0]]);
+#if MSX2_PROFILE
+  P.outCycles += msx2ProfClock() - t2;
+#endif
 }
 
-static void renderLine(int line, int row) {
-  int m = curMode();
-  uint8_t bd = borderColor(m);
-
-  if (!(S.reg[1] & 0x40)) { fillRow(row, bd); return; }
-#if MSX2_PROFILE
-  P.lines++;
-  P.modeLines[m & 31]++;
-  if (S.reg[26] | S.reg[27]) P.hsLines++;
-  if (S.reg[18]) P.adjLines++;
-#endif
-  plUpdate();
-  int y = (line + S.reg[23]) & 0xFF;
-  uint32_t bd4 = bd * 0x01010101u;
-  u32a *out = (row >= 0 && row < MSX2_SCREEN_H) ? (u32a *)outRows[row] : 0;
-
-  bool sprOn = m != MODE_T1 && m != MODE_T2 && !(S.reg[8] & 0x02);
-  bool mode2 = (m != MODE_G1 && m != MODE_G2 && m != MODE_MC);
-  bool sprites = false;
-  uint32_t used = 0;
-  int nSpr = 0;
-  if (sprOn) {
-#if MSX2_PROFILE
-    uint32_t t0 = msx2ProfClock();
-#endif
-    if (!mode2) sprites = spritesMode1(y, used);
-    else if ((nSpr = sprPrep2(y, planarMode(m))) < 0) { nSpr = 0; sprites = spritesMode2(y, planarMode(m), used); }
-#if MSX2_PROFILE
-    P.sprCycles += msx2ProfClock() - t0;
-#endif
-  }
-  bool msk = (S.reg[25] & 0x02) != 0, adj = (S.reg[18] & 0x0F) != 0;
-  u32a *d = (out && (sprites || nSpr || msk || adj)) ? (u32a *)lbOut : out;
-
-  if (d) {
-#if MSX2_PROFILE
-    uint32_t t1 = msx2ProfClock();
-#endif
-    switch (m) {
-      case MODE_T1: bgText1(d, y, bd4); break;
-      case MODE_T2: bgText2(d, y, bd4); break;
-      case MODE_G1: case MODE_G2: case MODE_G3: case MODE_MC: bgPattern(m, d, y); break;
-      case MODE_G4: case MODE_G5: case MODE_G6: case MODE_G7: bgBitmap(m, d, y); break;
-      default:
-        for (int i = 0; i < MSX2_SCREEN_W / 4; i++) d[i] = bd4;
-        break;
-    }
-#if MSX2_PROFILE
-    P.outCycles += msx2ProfClock() - t1;
-#endif
-  }
-
-  if (sprites || used || nSpr) {
-#if MSX2_PROFILE
-    uint32_t t0 = msx2ProfClock();
-#endif
-    if (sprites || nSpr) {
-#if MSX2_PROFILE
-      P.sprLines++;
-#endif
-      uint32_t cls = (m == MODE_G7) ? 2 : (m == MODE_G5) ? 1 : 0;
-      if (sprWGen != plGen || sprWMode != (cls | ((uint32_t)syncBits << 8))) sprBuildW(cls);
-      if (nSpr) sprDraw2(d, nSpr);
-      else sprFinish(d, used, mode2 ? 0x00FF : 0xFF00);
-    } else {
-      sprFinish(0, used, 0);
-    }
-#if MSX2_PROFILE
-    P.sprCycles += msx2ProfClock() - t0;
-#endif
-  }
-
-  if (d && msk) d[0] = d[1] = d[2] = d[3] = bd4;
-
-  if (d && adj) adjustLine(d, adjustOffset(S.reg[18] & 0x0F), bd4);
-
-  if (d && d != out) memcpy(out, d, MSX2_SCREEN_W);
-}
-
-static void renderPending() {
+static void VDP_HOT renderPending() {
   if (C.blk) cmdSyncTo(kRenderCycle);
   int l = pendLine;
   pendLine = -1;
   renderLine(l, pendRow);
 }
-static void vdpSyncSlow() {
+static void VDP_HOT vdpSyncSlow() {
   int now = lineCycleNow();
   if (pendLine >= 0 && now >= kRenderCycle) renderPending();
   if (C.blk) cmdSyncTo(now);
+  evUpdate();
 }
 
-void vdpLine(int line) {
+void VDP_HOT vdpLine(int line) {
   if (pendLine >= 0) renderPending();
   if (C.blk) cmdSyncTo(MSX2_CYCLES_PER_LINE);
   C.syncCyc = 0;
@@ -1866,69 +1963,5 @@ void vdpLine(int line) {
 
   fhMatch = (line - 1 == ((S.reg[19] - S.reg[23]) & 0xFF));
   if (fhMatch && (S.reg[0] & 0x10)) S.status[1] |= 0x01;
+  evUpdate();
 }
-
-#ifndef ARDUINO
-int vdpSpriteSelfTest(uint32_t seed, int iters, int *fastLines, int *collLines) {
-  uint32_t r = seed ? seed : 1;
-  auto rnd = [&]() { r ^= r << 13; r ^= r >> 17; r ^= r << 5; return r; };
-  static const int modes[5][2] = { { MODE_G3, 0x04 }, { MODE_G4, 0x06 }, { MODE_G5, 0x08 }, { MODE_G6, 0x0A }, { MODE_G7, 0x0E } };
-  alignas(4) static uint32_t A[128], B[128], bg[128];
-  int fails = 0, fast = 0, coll = 0;
-  VdpState save = S;
-  for (int it = 0; it < iters; it++) {
-    const int *md = modes[rnd() % 5];
-    S.reg[0] = (uint8_t)md[1];
-    S.reg[1] = (uint8_t)(0x40 | (rnd() & 3));
-    S.reg[5] = (uint8_t)(rnd() | 0x07); S.reg[11] = (uint8_t)(rnd() & 3); S.reg[6] = (uint8_t)(rnd() & 0x3F);
-    S.reg[8] = (uint8_t)(rnd() & 0x20);
-    for (int i = 0; i < 16; i++) { S.palette[i] = (uint16_t)(rnd() & 0x777); updatePalNat(i); }
-    for (uint32_t a = 0; a < VDP_VRAM_SIZE; a += 4) { uint32_t v = rnd(); memcpy(vram + a, &v, 4); }
-    int m = md[0];
-    bool pl = planarMode(m);
-    uint32_t ctab = ((uint32_t)(S.reg[11] & 3) << 15) | ((uint32_t)(S.reg[5] & 0xF8) << 7), sat = ctab + 0x200;
-    auto put = [&](uint32_t a, uint8_t v) { vram[pl ? planar(a & 0x1FFFF) : (a & 0x1FFFF)] = v; };
-    int band = (int)(rnd() % 200), spread = 8 + (int)(rnd() % 64), ccRate = 1 + (int)(rnd() % 3) * 15;
-    for (int i = 0; i < 32; i++) {
-      put(sat + i * 4, (uint8_t)(rnd() % 97 == 0 ? 216 : (band + rnd() % spread) & 0xFF));
-      if (rnd() % 3 == 0) put(sat + i * 4 + 1, (uint8_t)(rnd() % 40 + (rnd() & 1) * 216));
-      for (int k = 0; k < 16; k++) {
-        uint8_t c = (uint8_t)rnd();
-        if (rnd() % ccRate) c &= ~0x40;
-        put(ctab + i * 16 + k, c);
-      }
-    }
-    shInvalidate();
-    plUpdate();
-    uint32_t cls = (m == MODE_G7) ? 2 : (m == MODE_G5) ? 1 : 0;
-    sprBuildW(cls);
-    for (int y = 0; y < 256; y++) {
-      for (int i = 0; i < 128; i++) bg[i] = rnd();
-      memcpy(A, bg, sizeof(A)); memcpy(B, bg, sizeof(B));
-      uint32_t used = 0;
-      S.status[0] = 0;
-      bool spr = spritesMode2(y, pl, used);
-      if (spr) sprFinish((u32a *)A, used, 0x00FF); else if (used) sprFinish(0, used, 0);
-      uint8_t stA = S.status[0];
-      S.status[0] = 0;
-      int n = sprPrep2(y, pl);
-      if (n < 0) {
-        used = 0;
-        spr = spritesMode2(y, pl, used);
-        if (spr) sprFinish((u32a *)B, used, 0x00FF); else if (used) sprFinish(0, used, 0);
-      } else if (n) {
-        sprDraw2((u32a *)B, n);
-        fast++;
-      }
-      uint8_t stB = S.status[0];
-      if (stA & 0x20) coll++;
-      if (memcmp(A, B, sizeof(A)) || stA != stB) fails++;
-    }
-  }
-  S = save;
-  shInvalidate();
-  if (fastLines) *fastLines = fast;
-  if (collLines) *collLines = coll;
-  return fails;
-}
-#endif

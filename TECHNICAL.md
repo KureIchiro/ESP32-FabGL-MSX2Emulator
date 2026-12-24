@@ -26,6 +26,18 @@
    - 3-0: RAM（メモリマッパー）/ 3-1: サブROM・漢字BASIC / 3-2: ディスクROM
 - **音源**: PSG、SCC、MSX-MUSIC / FM-PAC（YM2413）
 
+## 動かし方（MSX1）
+
+- Z80 は、プログラムカウンタをメモリのポインタで持ち、IRAM で実行します。メモリは 1KB ごとの表で引き、表はスロットやバンクの切り替えがあったときに、変わったページだけ書き換えます。
+- 画面は、フレームごとに 192 ライン目で、そのときの VRAM から全体を描きます（コア0）。1 文字 8 ドットずつ表を引いて組み立て、VGA のフレームバッファに直接書きます。スプライトのあるラインは行バッファで重ねてから写します。5枚目のスプライトと衝突も、描きながら調べます。
+- コア1 は音とキーボード・マウスを受け持ちます。
+
+## 動かし方（MSX2+）
+
+- Z80 は、プログラムカウンタをメモリのポインタで持ち、IRAM で実行します。メモリは 8KB ごとの表で引きます。
+- 画面は 1 ラインずつ VGA のフレームバッファに直接描きます（コア0）。ラインを描く準備（画面モード・スクロール・スプライトなど）は、画面に関係するレジスタかパレットが変わったときだけやり直します。VDP のコマンドは、CPU が VDP を読み書きするときと 1 ラインごとに、その時刻まで進めます。
+- コア1 は音とキーボード・マウスを受け持ちます。
+
 ## 起動メニューの補足
 
 起動メニューとファイル選択は、ポート1のコントローラ（アタリ仕様 → シリアル変換器の1P）でも操作できます：↑↓ = 選択（押し続けると連続）、←→ = 1画面送り、ボタン1 = 決定（Enter）、ボタン2 = 取り消し（ESC）。
@@ -47,11 +59,10 @@
 - **MSX1 と MSX2+ の違い（注意）**
    - ディスクの入れ替えは、MSX1 が **F9**（ドライブ1のみ）、MSX2+ が **F10（ドライブ1）・F11（ドライブ2）** です。
    - F10・F11 は、MSX1 ではステートセーブ、MSX2+ ではディスクの入れ替えです（MSX2+ にステートセーブはありません）。
-   - F6（Z80の速さ）は MSX2+ のみです。
 - ※ディスクの書き戻しにライトプロテクト機能はありません。オリジナルデータは別途保管してください。
 - ※SCC対応ソフトの実行中は F8 を使わないでください。
-- ※Shift + F8 を ON にすると、5枚目（MSX2+ のスプライトモード2 では9枚目）の検出が止まります（MSX1 は衝突検出も止まります）。不具合が出る場合は OFF にしてください。
-- ※F6 の速さは 1ライン（約63.6µs）に実行する Z80 のクロック数です（Normal 205 = 実機相当、High 285、Super 365）。処理落ちするゲームを速くしたいときに使います。速いとタイミングに頼るソフトが正しく動かないことがあります。
+- ※Shift + F8 を ON にすると、5枚目（MSX2+ のスプライトモード2 では9枚目）の検出が止まります。不具合が出る場合は OFF にしてください。
+- ※F6 の速さは 1ライン（約63.6µs）に実行する Z80 のクロック数です（Normal 228 = 実機相当、High 300、Super 400）。処理落ちするゲームを速くしたいときに使います。速いとタイミングに頼るソフトが正しく動かないことがあります。
 
 ### 画面の設定（MSX2+。MSX2.ino）
 
@@ -236,6 +247,18 @@ key_map[スキャンコード] = 0xRB;
    - 3-0: RAM (memory mapper) / 3-1: Sub ROM + Kanji BASIC / 3-2: Disk ROM
 - **Sound**: PSG, SCC, MSX-MUSIC / FM-PAC (YM2413)
 
+## How It Runs (MSX1)
+
+- The Z80 runs from IRAM with the program counter kept as a memory pointer. Memory is found through a table of 1 KB pages; when a slot or a bank is switched, only the pages that changed are rewritten.
+- The picture is drawn once per frame at line 192 from the VRAM of that moment (core 0): eight dots per character with lookup tables, straight into the VGA frame buffer. Lines with sprites are put together in a line buffer first. The fifth sprite and collisions are found while drawing.
+- Core 1 makes the sound and reads the keyboard and the mouse.
+
+## How It Runs (MSX2+)
+
+- The Z80 runs from IRAM with the program counter kept as a memory pointer. Memory is found through a table of 8 KB pages.
+- The picture is drawn line by line straight into the VGA frame buffer (core 0). The preparation for a line (screen mode, scroll, sprites) is done again only when the palette or a register that affects the picture has changed. VDP commands are advanced to the current moment whenever the CPU accesses the VDP, and at every line.
+- Core 1 makes the sound and reads the keyboard and the mouse.
+
 ## Boot Menu Notes
 
 The boot menu and the file selector can also be operated with the port 1 controller (1P of the Atari-to-serial converter): Up/Down = select (repeats while held), Left/Right = page up/down, button 1 = Enter, button 2 = cancel (ESC).
@@ -257,11 +280,10 @@ The boot menu and the file selector can also be operated with the port 1 control
 - **Differences between MSX1 and MSX2+ (note)**
    - Disk swapping is **F9** (drive 1 only) on MSX1, and **F10 (drive 1) / F11 (drive 2)** on MSX2+.
    - F10 / F11 are state save keys on MSX1 and disk swap keys on MSX2+ (MSX2+ has no state save).
-   - F6 (Z80 speed) is MSX2+ only.
 - There is no write-protect for disk write-back. Please keep backups of your original data.
 - Do not use F8 with software that already supports SCC.
-- Shift + F8 disables the 5th-sprite detection (9th sprite in MSX2+ sprite mode 2); on MSX1 it also disables collision detection. Turn it off if it causes glitches.
-- The F6 speed is the number of Z80 clocks executed per scan line (about 63.6 µs): Normal 205 (real speed), High 285, Super 365. Use it to speed up games that slow down; software that depends on timing may misbehave at higher speeds.
+- Shift + F8 disables the 5th-sprite detection (9th sprite in MSX2+ sprite mode 2). Turn it off if it causes glitches.
+- The F6 speed is the number of Z80 clocks executed per scan line (about 63.6 µs): Normal 228 (real speed), High 300, Super 400. Use it to speed up games that slow down; software that depends on timing may misbehave at higher speeds.
 
 ### Display Settings (MSX2+, MSX2.ino)
 

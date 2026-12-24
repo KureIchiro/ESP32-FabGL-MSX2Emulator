@@ -49,7 +49,7 @@ ESP32とFabGLライブラリを使用したMSXエミュレータです。技術�
 - **SD カードのピン**: 起動メニューの「SD」で MISO / MOSI のピン番号を選びます（MISO 2・MOSI 12 = TTGO VGA32 など、MISO 35・MOSI 12 = ORANGE ESPer など、MISO 35・MOSI 2 = スイッチサイエンスの FabGL 開発ボードなど。SCLK 14・CS 13 は共通）。ESP32 の中（NVS。全機種共通）に保存し、次のリセットから使います。SD カードが読めないときはピンを選ぶ画面が出ます（キーボードの ←→、Enter = 保存して再起動）。選ぶまでは `.ino` の先頭近くのピン（TTGO VGA32）を使います。FabGL 開発ボードでは 16 → 35、17 → 2 にジャンパしてください。
 - **MSX1 の DISK.ROM**: ソニー/フィリップス型（7FF8h〜7FFFh）は `#define DISK_IF_MEMORY_MAPPED` のまま、I/Oポート型（Microsol 等）はこの行をコメントアウト。FDD を使わないときは `#define USE_FDC` をコメントアウト。
 - **MSX2+ の画面**: 16:9 のモニタなどは `MSX2.ino` の `MSX2_WIDE_MONITOR` で合わせます（`TECHNICAL.md`）。
-- **EmuLauncher**（使うときだけ）: EmuLauncher は[リリース](https://github.com/KureIchiro/ESP32-FabGL-EmuLauncher/releases)にビルド済みのものと 9 機種分の `.BIN`（アセット）を用意しているので、ビルドしなくても書き込めます（手順は EmuLauncher の README）。自分でビルドするときは、`EmuLauncher` のフォルダの `emu_switch.h` と `partitions.csv` を、スケッチのフォルダにコピーします（`EmuLauncher/README.md`）。
+- **EmuLauncher**（使うときだけ）: EmuLauncher は[リリース](https://github.com/KureIchiro/ESP32-FabGL-EmuLauncher/releases)にビルド済みのものと全機種分の `.BIN`（アセット）を用意しているので、ビルドしなくても書き込めます（手順は EmuLauncher の README）。自分でビルドするときは、`EmuLauncher` のフォルダの `emu_switch.h` と `partitions.csv` を、スケッチのフォルダにコピーします（`EmuLauncher/README.md`）。
 
 ## SDカード
 
@@ -97,6 +97,8 @@ ROMマッパーは自動判別しません。ファイル名に識別子（半�
 
 - ディスクの書き戻しにライトプロテクト機能はありません。オリジナルデータは別途保管してください。
 - ジョイスティックは、アタリ仕様のジョイスティックをこのシリーズのジョイスティックコンバータでつなぎます（シリアル、IO39）。
+- PC につないだコントローラ（USB・Bluetooth）も使えます。このシリーズの PC 用アプリ PadToSerial が、3.3V の USB シリアル変換の TX から IO39 に同じ形式で送ります（送り方は「2 人・3 ボタン」）。
+- PC がなくても、Bluetooth のコントローラを使えます。このシリーズの PadToSerialESP32 を別の ESP32 ボードに書き込み、その GPIO25 を IO39 に、GND を GND につなぎます（送り方は「2人3ボタン」）。
 
 ---
 
@@ -138,7 +140,7 @@ MSX emulators for ESP32 using the FabGL library. Technical notes (slot layout, d
 - **SD card pins**: choose MISO / MOSI with the boot menu item `SD` (MISO 2 / MOSI 12 = TTGO VGA32 and similar boards, MISO 35 / MOSI 12 = ORANGE ESPer and similar, MISO 35 / MOSI 2 = Switch Science FabGL board and similar; SCLK 14 and CS 13 on all). The choice is kept in the ESP32 (NVS, shared by all machines) and used from the next reset. If the SD card cannot be read, a pin selection screen appears (keyboard: Left/Right, Enter = save and restart). Until pins are chosen, the pins near the top of the `.ino` are used (TTGO VGA32). On the FabGL board, add jumpers 16 → 35 and 17 → 2.
 - **MSX1 DISK.ROM**: Sony/Philips type (7FF8h-7FFFh): keep `#define DISK_IF_MEMORY_MAPPED`; I/O port type (Microsol etc.): comment it out. Without the FDD, comment out `#define USE_FDC`.
 - **MSX2+ display**: for 16:9 monitors etc. set `MSX2_WIDE_MONITOR` in `MSX2.ino` (`TECHNICAL.md`).
-- **EmuLauncher** (optional): a ready-built EmuLauncher and the `.BIN` files of all 9 machines are provided as assets on the [Releases](https://github.com/KureIchiro/ESP32-FabGL-EmuLauncher/releases) page, so it can be flashed without building (see the EmuLauncher README). To build it yourself, copy `emu_switch.h` and `partitions.csv` from the `EmuLauncher` folder into the sketch folder (see `EmuLauncher/README.md`).
+- **EmuLauncher** (optional): a ready-built EmuLauncher and the `.BIN` files of all machines are provided as assets on the [Releases](https://github.com/KureIchiro/ESP32-FabGL-EmuLauncher/releases) page, so it can be flashed without building (see the EmuLauncher README). To build it yourself, copy `emu_switch.h` and `partitions.csv` from the `EmuLauncher` folder into the sketch folder (see `EmuLauncher/README.md`).
 
 ## SD Card
 
@@ -186,3 +188,5 @@ Disk swapping and state saving are done while the emulator is **paused** (press 
 
 - Writing disks back has no write protection. Keep backups of your original data.
 - Joysticks: Atari-type joysticks through the joystick converter of this collection (serial, IO39).
+- Controllers connected to a PC (USB / Bluetooth) also work: PadToSerial, the PC app of this collection, sends them in the same format from the TX of a 3.3 V USB-serial adapter to IO39 (mode: 2 players, 3 buttons).
+- Bluetooth controllers also work without a PC: write PadToSerialESP32, also part of this collection, to a separate ESP32 board and connect its GPIO25 to IO39 and GND to GND (mode: 2 players, 3 buttons).
